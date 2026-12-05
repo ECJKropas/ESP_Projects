@@ -1,0 +1,11 @@
+[MicroSDReader]
+CS = "GPIO25"
+SCK = "GPIO27"
+MOSI = "GPIO32"
+MISO = "GPIO33"
+
+[PassiveBuzzer]
+"I/O" = "GPIO13"
+
+[HallSensor]
+D0 = "GPIO15"
