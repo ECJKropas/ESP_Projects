@@ -1,11 +1,20 @@
 [MicroSDReader]
-CS = "GPIO25"
-SCK = "GPIO27"
-MOSI = "GPIO32"
-MISO = "GPIO33"
+CS = "GPIO5"
+SCK = "GPIO18"
+MOSI = "GPIO19"
+MISO = "GPIO23"
 
 [PassiveBuzzer]
 "I/O" = "GPIO13"
 
 [HallSensor]
 D0 = "GPIO15"
+
+[EInkDriverBoard]
+SCK = "GPIO14"
+SDA = "GPIO13"
+RST = "GPIO26"
+DC = "GPIO25"
+CS1 = "GPIO27"
+BUSY = "GPIO34"
+# CS2 暂不连接

@@ -9,8 +9,8 @@
 static const char *TAG = "SD_TEST";
 
 // ======================= 根据实际接线修改这 4 个引脚 =======================
-#define PIN_NUM_MISO  19
-#define PIN_NUM_MOSI  23
+#define PIN_NUM_MISO  23
+#define PIN_NUM_MOSI  19
 #define PIN_NUM_CLK   18
 #define PIN_NUM_CS     5
 // ==========================================================================
