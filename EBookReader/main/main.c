@@ -1,40 +1,101 @@
-#include "epaper_driver.h"
+
+#include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-// 根据 menuconfig 中选中的 2.13 寸自动定义 EPD_W 和 EPD_H
-static uint8_t image_buffer[EPD_W * EPD_H / 8];
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_log.h"
+#include "esp_err.h"
+
+static const char *TAG = "EPD_TEST";
+
+// ESP32 classic GPIO assignment
+#define PIN_EPD_SCK    14
+#define PIN_EPD_MOSI   13
+#define PIN_EPD_RST    26
+#define PIN_EPD_DC     25
+#define PIN_EPD_CS     27
+#define PIN_EPD_BUSY   34
+
+static spi_device_handle_t epd_spi;
+
+static void epd_gpio_init(void)
+{
+    gpio_config_t output_conf = {
+        .pin_bit_mask =
+            (1ULL << PIN_EPD_RST) |
+            (1ULL << PIN_EPD_DC),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+
+    ESP_ERROR_CHECK(gpio_config(&output_conf));
+
+    gpio_set_level(PIN_EPD_RST, 1);
+    gpio_set_level(PIN_EPD_DC, 0);
+
+    gpio_config_t input_conf = {
+        .pin_bit_mask = (1ULL << PIN_EPD_BUSY),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+
+    ESP_ERROR_CHECK(gpio_config(&input_conf));
+}
+
+static void epd_spi_init(void)
+{
+    spi_bus_config_t bus_cfg = {
+        .mosi_io_num = PIN_EPD_MOSI,
+        .miso_io_num = -1,
+        .sclk_io_num = PIN_EPD_SCK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4096
+    };
+
+    ESP_ERROR_CHECK(
+        spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_CH_AUTO)
+    );
+
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = 1 * 1000 * 1000,
+        .mode = 0,
+        .spics_io_num = PIN_EPD_CS,
+        .queue_size = 1
+    };
+
+    ESP_ERROR_CHECK(
+        spi_bus_add_device(SPI2_HOST, &dev_cfg, &epd_spi)
+    );
+}
 
 void app_main(void)
 {
-    // 1. 硬件初始化（SPI + GPIO）
-    EPD_GPIOInit();
-    EPD_Init();
+    ESP_LOGI(TAG, "============================");
+    ESP_LOGI(TAG, "   E-PAPER HARDWARE TEST");
+    ESP_LOGI(TAG, "============================");
 
-    // 2. 先全屏清白，建立干净的基线
-    EPD_Clear();
+    epd_gpio_init();
+    ESP_LOGI(TAG, "GPIO initialization OK");
 
-    // 3. 准备绘图缓冲区（白底）
-    Paint_NewImage(image_buffer, EPD_W, EPD_H, ROTATE_0, WHITE);
-    Paint_SelectImage(image_buffer);
-    Paint_Clear(WHITE);
+    epd_spi_init();
+    ESP_LOGI(TAG, "SPI initialization OK");
 
-    // 4. 绘制测试内容
-    EPD_ShowString(10, 10, "ESP-IDF EPD Test", 16, BLACK);
-    EPD_ShowString(10, 35, "2.13 inch 250x122", 12, BLACK);
-    EPD_ShowNum(10, 60, 2026, 4, 16, BLACK);
-    EPD_DrawRectangle(10, 85, 200, 105, BLACK, 0);   // 空心矩形
-    EPD_DrawRectangle(220, 10, 240, 30, BLACK, 1);   // 实心矩形（标记位）
+    ESP_LOGI(TAG, "SPI clock: GPIO%d", PIN_EPD_SCK);
+    ESP_LOGI(TAG, "SPI MOSI: GPIO%d", PIN_EPD_MOSI);
+    ESP_LOGI(TAG, "SPI CS: GPIO%d", PIN_EPD_CS);
 
-    // 5. 将缓冲区数据刷到屏幕（全屏刷新）
-    EPD_Display(image_buffer);
-
-    // 6. 刷新完成后让屏幕进入休眠，保住画面并降低功耗
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    EPD_Sleep();
-
-    // 测试结束，保持休眠
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        int busy = gpio_get_level(PIN_EPD_BUSY);
+
+        ESP_LOGI(TAG, "BUSY level: %d", busy);
+
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

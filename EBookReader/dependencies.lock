@@ -1,0 +1,21 @@
+dependencies:
+  antunesls/crowpanel_epaper_driver_component:
+    component_hash: dd9414840b191aa5116f156f13456aa878c6dee0f203cc181896a8c33d0be3b2
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.4
+  idf:
+    source:
+      type: idf
+    version: 6.1.1
+direct_dependencies:
+- antunesls/crowpanel_epaper_driver_component
+- idf
+manifest_hash: c29075e109a89d9d86f902822e3b6d1687d13c985151cc0791eec67c00338f8a
+target: esp32
+version: 3.0.0
