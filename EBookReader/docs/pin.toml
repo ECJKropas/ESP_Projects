@@ -6,6 +6,7 @@ MISO = "GPIO23"
 
 [PassiveBuzzer]
 "I/O" = "GPIO13"
+# 蜂鸣器暂不连接
 
 [HallSensor]
 D0 = "GPIO15"
@@ -15,6 +16,6 @@ SCK = "GPIO14"
 SDA = "GPIO13"
 RST = "GPIO26"
 DC = "GPIO25"
-CS1 = "GPIO27"
-BUSY = "GPIO34"
+CS1 = "GPIO33"
+BUSY = "GPIO32"
 # CS2 暂不连接
