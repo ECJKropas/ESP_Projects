@@ -22,8 +22,8 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "SPI 总线初始化完成");
 
     // --- 2. 设置自定义尺寸 (必须在 begin 之前调用) ---
-    myDisplay.setDisplayWidth(250);
-    myDisplay.setDisplayHeight(122);
+    myDisplay.setDisplayWidth(200);
+    myDisplay.setDisplayHeight(200);
     ESP_LOGI(TAG, "尺寸设置为 250 x 122");
 
     // --- 3. 初始化显示屏 ---
@@ -36,11 +36,12 @@ extern "C" void app_main(void)
     }
     ESP_LOGI(TAG, "myDisplay.begin() 返回成功，硬件握手通过");
 
-    // --- 4. 绘图并刷新 ---
-    myDisplay.clearDisplay(); // 清屏（白底）
+        // --- 4. 绘图并刷新 ---
+    myDisplay.erase(); // 正确的清屏方法
 
-    // 画一个黑色矩形边框
-    myDisplay.drawRect(10, 10, 230, 100); 
+    // 画一个黑色矩形边框 (x0, y0, width, height, color)
+    // 注意参数是宽度和高度，而不是右下角的坐标
+    myDisplay.rectangle(10, 10, 220, 90); 
 
     // 写入文字（如果字体支持）
     myDisplay.text(30, 30, "Hardware Test OK!");
