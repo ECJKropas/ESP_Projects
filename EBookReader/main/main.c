@@ -1,202 +1,294 @@
+
+#include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "driver/spi_master.h"
 #include "driver/gpio.h"
+#include "driver/spi_master.h"
 #include "esp_log.h"
+#include "esp_err.h"
 
-static const char *TAG = "EPD";
+static const char *TAG = "EPD_TRIAL";
 
-// ----- 引脚定义 (来自 pin.toml) -----
-#define PIN_SCK   14
-#define PIN_MOSI  13
-#define PIN_CS    27
-#define PIN_DC    25
-#define PIN_RST   26
-#define PIN_BUSY  34
+// ESP32 GPIO
+#define PIN_SCK     14
+#define PIN_MOSI    13
+#define PIN_CS      27
+#define PIN_DC      25
+#define PIN_RST     26
+#define PIN_BUSY    34
 
-// ----- 屏幕参数 (2.13寸 250x122 单色) -----
+// Experimental panel assumption:
+// SSD1680, 250 x 122
 #define EPD_WIDTH   250
 #define EPD_HEIGHT  122
-#define EPD_BUF_SIZE ((EPD_WIDTH * EPD_HEIGHT) / 8) // 3812 字节
+#define EPD_BYTES   (((EPD_WIDTH + 7) / 8) * EPD_HEIGHT)
 
-// ----- SSD1680 命令 -----
-#define CMD_SW_RESET        0x12
-#define CMD_DRIVER_CONTROL  0x01
-#define CMD_DATA_MODE       0x11
-#define CMD_SET_RAM_X       0x44
-#define CMD_SET_RAM_Y       0x45
-#define CMD_SET_RAM_X_ADDR  0x4E
-#define CMD_SET_RAM_Y_ADDR  0x4F
-#define CMD_WRITE_RAM       0x24
-#define CMD_DISPLAY_UPDATE  0x22
-#define CMD_MASTER_ACTIVATE 0x20
-#define CMD_DEEP_SLEEP      0x10
+static spi_device_handle_t epd_spi;
 
-static spi_device_handle_t spi_handle;
-static uint8_t epd_buffer[EPD_BUF_SIZE]; // 全局图像缓冲区
+// SSD1680 command
+#define CMD_SWRESET             0x12
+#define CMD_DRIVER_OUTPUT       0x01
+#define CMD_DATA_ENTRY          0x11
+#define CMD_SET_RAM_X           0x44
+#define CMD_SET_RAM_Y           0x45
+#define CMD_SET_X_COUNTER       0x4E
+#define CMD_SET_Y_COUNTER       0x4F
+#define CMD_WRITE_RAM           0x24
+#define CMD_BORDER_WAVEFORM     0x3C
+#define CMD_TEMP_SENSOR         0x18
+#define CMD_DISPLAY_UPDATE      0x22
+#define CMD_MASTER_ACTIVATE     0x20
 
-// ----- 底层 GPIO / SPI 辅助函数 -----
-static void epd_reset(void) {
-    gpio_set_level(PIN_RST, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(PIN_RST, 1);
-    vTaskDelay(pdMS_TO_TICKS(10));
-}
-
-static void epd_wait_busy(void) {
-    // BUSY 为高时表示忙碌 (根据具体屏幕可能相反，可先用此逻辑测试)
-    while (gpio_get_level(PIN_BUSY) == 1) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-}
-
-static void epd_send_cmd(uint8_t cmd) {
-    gpio_set_level(PIN_DC, 0); // 命令模式
-    gpio_set_level(PIN_CS, 0);
-    spi_transaction_t t = { .length = 8, .tx_buffer = &cmd };
-    spi_device_polling_transmit(spi_handle, &t);
-    gpio_set_level(PIN_CS, 1);
-}
-
-static void epd_send_data(const uint8_t *data, size_t len) {
-    gpio_set_level(PIN_DC, 1); // 数据模式
-    gpio_set_level(PIN_CS, 0);
-    spi_transaction_t t = { .length = len * 8, .tx_buffer = data };
-    spi_device_polling_transmit(spi_handle, &t);
-    gpio_set_level(PIN_CS, 1);
-}
-
-static void epd_send_data_byte(uint8_t data) {
-    epd_send_data(&data, 1);
-}
-
-// ----- 初始化序列 (精简版) -----
-static void epd_init_sequence(void) {
-    epd_reset();
-    epd_wait_busy();
-
-    epd_send_cmd(CMD_SW_RESET);
-    epd_wait_busy();
-
-    // 驱动输出控制
-    epd_send_cmd(CMD_DRIVER_CONTROL);
-    uint8_t drv[3] = {0x27, 0x01, 0x00}; // 常见于 250x122 屏幕
-    epd_send_data(drv, 3);
-
-    // 数据进入模式 (X 递增，Y 递增)
-    epd_send_cmd(CMD_DATA_MODE);
-    epd_send_data_byte(0x03);
-
-    // 设置 RAM X 窗口 (0 ~ 249)
-    epd_send_cmd(CMD_SET_RAM_X);
-    uint8_t x_range[2] = {0x00, (EPD_WIDTH - 1) / 8};
-    epd_send_data(x_range, 2);
-
-    // 设置 RAM Y 窗口 (0 ~ 121)[reference:2]
-    epd_send_cmd(CMD_SET_RAM_Y);
-    uint8_t y_range[4] = {0x00, 0x00, (EPD_HEIGHT - 1) & 0xFF, ((EPD_HEIGHT - 1) >> 8) & 0xFF};
-    epd_send_data(y_range, 4);
-
-    // 将 RAM 地址计数器复位到起点
-    epd_send_cmd(CMD_SET_RAM_X_ADDR);
-    epd_send_data_byte(0x00);
-    epd_send_cmd(CMD_SET_RAM_Y_ADDR);
-    uint8_t y_addr[2] = {0x00, 0x00};
-    epd_send_data(y_addr, 2);
-}
-
-// ----- 全屏刷新 -----
-static void epd_display(void) {
-    epd_send_cmd(CMD_WRITE_RAM);
-    epd_send_data(epd_buffer, EPD_BUF_SIZE);
-
-    epd_send_cmd(CMD_DISPLAY_UPDATE);
-    epd_send_data_byte(0xC0); // 启用时钟和模拟，执行刷新
-    epd_send_cmd(CMD_MASTER_ACTIVATE);
-    epd_wait_busy();
-}
-
-// ----- 简单绘图辅助 (1=黑, 0=白) -----
-static void epd_clear(uint8_t color) {
-    memset(epd_buffer, color ? 0xFF : 0x00, EPD_BUF_SIZE);
-}
-
-static void epd_set_pixel(int x, int y, uint8_t black) {
-    if (x < 0 || x >= EPD_WIDTH || y < 0 || y >= EPD_HEIGHT) return;
-    int byte_idx = (y * EPD_WIDTH + x) / 8;
-    int bit_idx = 7 - ((y * EPD_WIDTH + x) % 8);
-    if (black) {
-        epd_buffer[byte_idx] &= ~(1 << bit_idx); // 0 为黑色
-    } else {
-        epd_buffer[byte_idx] |= (1 << bit_idx);
-    }
-}
-
-// ----- 主函数 -----
-void app_main(void) {
-    // 1. 初始化 GPIO
-    gpio_config_t io_conf = {
-        .pin_bit_mask = (1ULL << PIN_CS) | (1ULL << PIN_DC) | (1ULL << PIN_RST),
-        .mode = GPIO_MODE_OUTPUT,
+static void spi_write_bytes(const uint8_t *data, size_t len)
+{
+    spi_transaction_t t = {
+        .length = len * 8,
+        .tx_buffer = data
     };
-    gpio_config(&io_conf);
 
-    io_conf.pin_bit_mask = (1ULL << PIN_BUSY);
-    io_conf.mode = GPIO_MODE_INPUT;
-    gpio_config(&io_conf);
-    gpio_set_level(PIN_CS, 1);
+    ESP_ERROR_CHECK(spi_device_transmit(epd_spi, &t));
+}
 
-    // 2. 初始化 SPI 总线
-    spi_bus_config_t bus_cfg = {
+static void epd_command(uint8_t cmd)
+{
+    gpio_set_level(PIN_DC, 0);
+    spi_write_bytes(&cmd, 1);
+}
+
+static void epd_data(uint8_t data)
+{
+    gpio_set_level(PIN_DC, 1);
+    spi_write_bytes(&data, 1);
+}
+
+static void epd_wait_busy(int timeout_ms)
+{
+    ESP_LOGI(TAG, "Waiting for BUSY...");
+
+    int elapsed = 0;
+
+    while (gpio_get_level(PIN_BUSY) == 0) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        elapsed += 10;
+
+        if (elapsed >= timeout_ms) {
+            ESP_LOGE(TAG, "BUSY timeout!");
+            return;
+        }
+    }
+
+    ESP_LOGI(TAG, "BUSY released.");
+}
+
+static void epd_reset(void)
+{
+    ESP_LOGI(TAG, "Resetting display...");
+
+    gpio_set_level(PIN_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    gpio_set_level(PIN_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    gpio_set_level(PIN_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    epd_wait_busy(3000);
+}
+
+static void epd_init(void)
+{
+    ESP_LOGI(TAG, "Sending SSD1680 initialization...");
+
+    epd_reset();
+
+    // Software reset
+    epd_command(CMD_SWRESET);
+    epd_wait_busy(3000);
+
+    // Driver output control
+    epd_command(CMD_DRIVER_OUTPUT);
+    epd_data(0xF9);
+    epd_data(0x00);
+    epd_data(0x00);
+
+    // Data entry mode
+    epd_command(CMD_DATA_ENTRY);
+    epd_data(0x03);
+
+    // X address range: 0 - 31
+    epd_command(CMD_SET_RAM_X);
+    epd_data(0x00);
+    epd_data(0x1F);
+
+    // Y address range: 0 - 121
+    epd_command(CMD_SET_RAM_Y);
+    epd_data(0x00);
+    epd_data(0x00);
+    epd_data(0x79);
+    epd_data(0x00);
+
+    // Border waveform
+    epd_command(CMD_BORDER_WAVEFORM);
+    epd_data(0x05);
+
+    // Temperature sensor
+    epd_command(CMD_TEMP_SENSOR);
+    epd_data(0x80);
+
+    // Initial RAM address
+    epd_command(CMD_SET_X_COUNTER);
+    epd_data(0x00);
+
+    epd_command(CMD_SET_Y_COUNTER);
+    epd_data(0x00);
+    epd_data(0x00);
+
+    ESP_LOGI(TAG, "Initialization commands sent.");
+}
+
+static void epd_refresh(void)
+{
+    epd_command(CMD_DISPLAY_UPDATE);
+    epd_data(0xF7);
+
+    epd_command(CMD_MASTER_ACTIVATE);
+
+    epd_wait_busy(15000);
+}
+
+static void epd_draw_pattern(void)
+{
+    uint8_t line[32];
+
+    ESP_LOGI(TAG, "Writing test pattern...");
+
+    epd_command(CMD_SET_X_COUNTER);
+    epd_data(0x00);
+
+    epd_command(CMD_SET_Y_COUNTER);
+    epd_data(0x00);
+    epd_data(0x00);
+
+    epd_command(CMD_WRITE_RAM);
+
+    for (int y = 0; y < EPD_HEIGHT; y++) {
+        for (int x = 0; x < 32; x++) {
+            // White background, black horizontal bands
+            if ((y / 10) % 2 == 0) {
+                line[x] = 0x00;
+            } else {
+                line[x] = 0xFF;
+            }
+        }
+
+        spi_write_bytes(line, sizeof(line));
+    }
+
+    ESP_LOGI(TAG, "Refreshing test pattern...");
+    epd_refresh();
+}
+
+static void epd_clear(void)
+{
+    uint8_t line[32];
+    memset(line, 0xFF, sizeof(line));
+
+    ESP_LOGI(TAG, "Clearing display...");
+
+    epd_command(CMD_SET_X_COUNTER);
+    epd_data(0x00);
+
+    epd_command(CMD_SET_Y_COUNTER);
+    epd_data(0x00);
+    epd_data(0x00);
+
+    epd_command(CMD_WRITE_RAM);
+
+    for (int y = 0; y < EPD_HEIGHT; y++) {
+        spi_write_bytes(line, sizeof(line));
+    }
+
+    epd_refresh();
+}
+
+static void hardware_init(void)
+{
+    gpio_config_t io = {
+        .pin_bit_mask =
+            (1ULL << PIN_DC) |
+            (1ULL << PIN_RST),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+    ESP_ERROR_CHECK(gpio_config(&io));
+
+    gpio_config_t busy_io = {
+        .pin_bit_mask = (1ULL << PIN_BUSY),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+    ESP_ERROR_CHECK(gpio_config(&busy_io));
+
+    spi_bus_config_t bus = {
         .mosi_io_num = PIN_MOSI,
         .miso_io_num = -1,
         .sclk_io_num = PIN_SCK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = EPD_BUF_SIZE,
+        .max_transfer_sz = 4096
     };
-    spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
 
-    spi_device_interface_config_t dev_cfg = {
-        .clock_speed_hz = 4 * 1000 * 1000, // 4MHz 是比较安全的速度
+    ESP_ERROR_CHECK(spi_bus_initialize(
+        SPI2_HOST, &bus, SPI_DMA_CH_AUTO));
+
+    spi_device_interface_config_t dev = {
+        .clock_speed_hz = 1 * 1000 * 1000,
         .mode = 0,
-        .spics_io_num = -1, // CS 由软件手动控制
-        .queue_size = 7,
+        .spics_io_num = PIN_CS,
+        .queue_size = 1
     };
-    spi_bus_add_device(SPI2_HOST, &dev_cfg, &spi_handle);
 
-    ESP_LOGI(TAG, "EPD 初始化开始");
-    epd_init_sequence();
-    ESP_LOGI(TAG, "EPD 初始化完成");
+    ESP_ERROR_CHECK(spi_bus_add_device(
+        SPI2_HOST, &dev, &epd_spi));
 
-    // 3. 绘制测试内容
-    epd_clear(0); // 全白
-    // 画一个矩形边框
-    for (int x = 10; x < 240; x++) {
-        epd_set_pixel(x, 10, 1);
-        epd_set_pixel(x, 111, 1);
-    }
-    for (int y = 10; y < 112; y++) {
-        epd_set_pixel(10, y, 1);
-        epd_set_pixel(239, y, 1);
-    }
-    // 在中间画一个实心方块
-    for (int y = 50; y < 70; y++) {
-        for (int x = 100; x < 150; x++) {
-            epd_set_pixel(x, y, 1);
-        }
-    }
+    gpio_set_level(PIN_DC, 1);
+    gpio_set_level(PIN_RST, 1);
+}
 
-    // 4. 刷新到屏幕
-    epd_display();
-    ESP_LOGI(TAG, "刷新完成");
+void app_main(void)
+{
+    ESP_LOGI(TAG, "==============================");
+    ESP_LOGI(TAG, "  2.13 E-PAPER TRIAL TEST");
+    ESP_LOGI(TAG, "  Assumption: SSD1680 250x122");
+    ESP_LOGI(TAG, "==============================");
 
-    // 5. 进入深度睡眠，保持显示
-    epd_send_cmd(CMD_DEEP_SLEEP);
-    epd_send_data_byte(0x01);
+    hardware_init();
+
+    ESP_LOGI(TAG, "GPIO and SPI initialized.");
+    ESP_LOGI(TAG, "Initial BUSY = %d",
+             gpio_get_level(PIN_BUSY));
+
+    epd_init();
+
+    ESP_LOGI(TAG, "Step 1: Draw black/white pattern.");
+    epd_draw_pattern();
+
+    vTaskDelay(pdMS_TO_TICKS(3000));
+
+    ESP_LOGI(TAG, "Step 2: Clear to white.");
+    epd_clear();
+
+    ESP_LOGI(TAG, "Test sequence finished.");
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        ESP_LOGI(TAG, "BUSY = %d",
+                 gpio_get_level(PIN_BUSY));
+        vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
