@@ -5,6 +5,7 @@
 #include "esp_err.h"
 
 #include "epd_il0376f.h"
+#include "sd_card_test.h"
 
 /* WF0213T1PCZ04 (IL0376F, 104x212 mono) panel bring-up test.
  * Original BUSY pull-up test preserved verbatim in main_busy_pullup_test.c.bak.
@@ -48,6 +49,15 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "WF0213T1PCZ04 / IL0376F e-paper test starting");
     ESP_LOGI(TAG, "Panel 104x212 mono, LUTs from seller sample, BUSY=GPIO%d", EPD_PIN_BUSY);
+
+    /* MicroSD bring-up self test. The card sits on SPI3_HOST (GPIO 5/18/19/23)
+     * while the panel keeps SPI2_HOST (GPIO 14/13/33), so both can run in one
+     * boot. Result goes to the log; the panel loop below is unchanged. */
+    sd_card_report_t sd = {0};
+    sd_card_selftest(&sd);
+    ESP_LOGI(TAG, "SD summary: mounted=%d write_read=%d files=%d capacity=%llu MiB err=%s",
+             (int)sd.mounted, (int)sd.write_read_ok, sd.file_count,
+             (unsigned long long)sd.capacity_mb, esp_err_to_name(sd.err));
 
     ESP_ERROR_CHECK(epd_init());
     vTaskDelay(pdMS_TO_TICKS(500));
