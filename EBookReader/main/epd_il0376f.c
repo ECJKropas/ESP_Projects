@@ -6,6 +6,12 @@
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+/* 8 x 17 ASCII glyph table, font_ascii[ch - FONT_ASCII_FIRST_CHAR][y][x]. */
+#include "font.h"
+
+#if (FONT_ASCII_WIDTH != EPD_TEXT_CHAR_WIDTH) || (FONT_ASCII_HEIGHT != EPD_TEXT_CHAR_HEIGHT)
+#error "font.h glyph size does not match EPD_TEXT_CHAR_WIDTH / EPD_TEXT_CHAR_HEIGHT"
+#endif
 
 /* Pins come from docs/pin.toml ([EInkDriverBoard]); do not change that file. */
 #define PIN_EPD_SCK   ((gpio_num_t)EPD_PIN_SCK)
@@ -38,6 +44,13 @@ static bool s_initialized;
 // 2bpp image buffer: 104 * 212 / 4 = 5512 bytes.
 // Keep it in static storage instead of consuming the app_main task stack.
 static uint8_t s_frame[EPD_WIDTH * EPD_HEIGHT / 4];
+
+// 1bpp software canvas (2756 bytes) in the controller's native portrait layout:
+// line yP occupies bytes [yP * 13, yP * 13 + 12], bit (0x80 >> (xP % 8)), 0 = black.
+// The public drawing API speaks landscape 212x104 and maps into this buffer, so no
+// panel traffic happens until epd_flush() is called. Lazily initialized to white.
+static uint8_t s_canvas[EPD_BITMAP_LEN];
+static bool s_canvas_ready;
 
 /* LUT data copied from the seller's EPaper_213_Driver.ino (eight 15-byte tables). */
 static const uint8_t lut_20_vcom0[15] = {0x0E,0x14,0x01,0x0A,0x06,0x04,0x0A,0x0A,0x0F,0x03,0x03,0x0C,0x06,0x0A,0x00};
@@ -230,26 +243,340 @@ esp_err_t epd_show_bitmap(const uint8_t *bitmap, bool invert)
 }
 
 
-esp_err_t epd_show_test_pattern(void)
+/* ---------------------------------------------------------------------------
+ * Software canvas for the public drawing API.
+ *
+ * Logical coordinates are landscape 212x104 with the origin at the top-left.
+ * A logical pixel (x, y) is stored at portrait (xP, yP) = (y, EPD_HEIGHT - 1 - x),
+ * bit (0x80 >> (xP % 8)) of byte yP * EPD_CANVAS_STRIDE + xP / 8, where 0 means
+ * black. Nothing here touches SPI: the panel is only driven by epd_flush().
+ * ------------------------------------------------------------------------- */
+
+static void canvas_ensure(void)
 {
-    static uint8_t bitmap[EPD_BITMAP_LEN];
+    if (!s_canvas_ready) {
+        memset(s_canvas, 0xFF, sizeof(s_canvas));
+        s_canvas_ready = true;
+    }
+}
 
-    // 默认全白
-    memset(bitmap, 0xFF, sizeof(bitmap));
+/* No clipping here, every caller below clips first. */
+static void canvas_put(int x, int y, bool black)
+{
+    const int xP = y;
+    const int yP = (EPD_HEIGHT - 1) - x;
+    const size_t index = (size_t)yP * (size_t)EPD_CANVAS_STRIDE + (size_t)(xP / 8);
+    const uint8_t mask = (uint8_t)(0x80u >> (xP % 8));
 
-    // 四个区域：左上白、右上黑、左下黑、右下白
-    for (int y = 0; y < EPD_HEIGHT; ++y) {
-        for (int x = 0; x < EPD_WIDTH; ++x) {
-            bool black =
-                (x >= EPD_WIDTH / 2 && y < EPD_HEIGHT / 2) ||
-                (x < EPD_WIDTH / 2 && y >= EPD_HEIGHT / 2);
+    if (black) {
+        s_canvas[index] &= (uint8_t)~mask;
+    } else {
+        s_canvas[index] |= mask;
+    }
+}
 
-            if (black) {
-                bitmap[y * (EPD_WIDTH / 8) + x / 8]
-                    &= (uint8_t)~(0x80 >> (x % 8));
+esp_err_t epd_canvas_clear(bool black)
+{
+    memset(s_canvas, black ? 0x00 : 0xFF, sizeof(s_canvas));
+    s_canvas_ready = true;
+    return ESP_OK;
+}
+
+esp_err_t epd_canvas_set_pixel(int x, int y, bool black)
+{
+    if (x < 0 || x >= EPD_CANVAS_WIDTH || y < 0 || y >= EPD_CANVAS_HEIGHT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    canvas_ensure();
+    canvas_put(x, y, black);
+    return ESP_OK;
+}
+
+esp_err_t epd_canvas_fill_rect(int x, int y, int w, int h, bool black)
+{
+    if (w <= 0 || h <= 0) return ESP_ERR_INVALID_ARG;
+
+    long x0 = x;
+    long y0 = y;
+    long x1 = (long)x + (long)w;
+    long y1 = (long)y + (long)h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > EPD_CANVAS_WIDTH) x1 = EPD_CANVAS_WIDTH;
+    if (y1 > EPD_CANVAS_HEIGHT) y1 = EPD_CANVAS_HEIGHT;
+    if (x0 >= x1 || y0 >= y1) return ESP_ERR_INVALID_ARG; /* completely off canvas */
+
+    canvas_ensure();
+    for (long yy = y0; yy < y1; ++yy) {
+        for (long xx = x0; xx < x1; ++xx) {
+            canvas_put((int)xx, (int)yy, black);
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t epd_canvas_hline(int x, int y, int w, bool black)
+{
+    return epd_canvas_fill_rect(x, y, w, 1, black);
+}
+
+esp_err_t epd_canvas_vline(int x, int y, int h, bool black)
+{
+    return epd_canvas_fill_rect(x, y, 1, h, black);
+}
+
+/* ---- ASCII text (glyphs from main/font.h, 8 x 17, codes 0x20 .. 0x7E) ----- */
+
+static bool text_code_supported(unsigned char code)
+{
+    return code >= FONT_ASCII_FIRST_CHAR && code <= FONT_ASCII_LAST_CHAR;
+}
+
+esp_err_t epd_draw_char(int x, int y, char ch, uint8_t scale, bool black)
+{
+    if (scale == 0) return ESP_ERR_INVALID_ARG;
+
+    const unsigned char code = (unsigned char)ch;
+    if (!text_code_supported(code)) return ESP_ERR_NOT_SUPPORTED;
+
+    /* font_ascii is [95][17][8] of bool; index 0 is 0x20 (space). */
+    const bool (*glyph)[FONT_ASCII_WIDTH] = font_ascii[code - FONT_ASCII_FIRST_CHAR];
+
+    canvas_ensure();
+    const int s = (int)scale;
+
+    for (int gy = 0; gy < FONT_ASCII_HEIGHT; ++gy) {
+        for (int gx = 0; gx < FONT_ASCII_WIDTH; ++gx) {
+            if (!glyph[gy][gx]) continue;
+
+            const int px = x + gx * s;
+            const int py = y + gy * s;
+
+            if (s == 1) {
+                /* Fast path: one canvas pixel per glyph pixel. */
+                if (px >= 0 && px < EPD_CANVAS_WIDTH && py >= 0 && py < EPD_CANVAS_HEIGHT) {
+                    canvas_put(px, py, black);
+                }
+            } else {
+                /* Clipping happens inside epd_canvas_fill_rect(); a rejected block
+                 * simply means that part of the glyph is off canvas. */
+                (void)epd_canvas_fill_rect(px, py, s, s, black);
             }
         }
     }
 
-    return epd_show_bitmap(bitmap, false);
+    /* Off-canvas placement is clipped, not an error: drawing nothing is still OK. */
+    return ESP_OK;
+}
+
+esp_err_t epd_draw_string(int x, int y, const char *text, uint8_t scale, bool black)
+{
+    if (text == NULL || scale == 0) return ESP_ERR_INVALID_ARG;
+
+    const int advance = FONT_ASCII_WIDTH * (int)scale;
+    const int line_step = (FONT_ASCII_HEIGHT + EPD_TEXT_LINE_GAP) * (int)scale;
+    int cx = x;
+    int cy = y;
+    int skipped = 0;
+
+    for (const char *p = text; *p != '\0'; ++p) {
+        const unsigned char code = (unsigned char)*p;
+
+        if (code == '\n') {
+            cx = x;
+            cy += line_step;
+            continue;
+        }
+        if (code == '\r') continue; /* tolerate CRLF */
+        if (!text_code_supported(code)) {
+            ++skipped; /* unsupported byte: skip it, keep the cursor where it is */
+            continue;
+        }
+
+        const esp_err_t err = epd_draw_char(cx, cy, (char)code, scale, black);
+        if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) return err;
+        cx += advance;
+    }
+
+    if (skipped > 0) {
+        ESP_LOGW(TAG, "Skipped %d unsupported byte(s) while drawing \"%s\"", skipped, text);
+    }
+    return ESP_OK;
+}
+
+int epd_text_width(const char *text, uint8_t scale)
+{
+    if (text == NULL || scale == 0) return 0;
+
+    const int advance = FONT_ASCII_WIDTH * (int)scale;
+    int widest = 0;
+    int current = 0;
+
+    for (const char *p = text; *p != '\0'; ++p) {
+        const unsigned char code = (unsigned char)*p;
+        if (code == '\n') {
+            if (current > widest) widest = current;
+            current = 0;
+            continue;
+        }
+        if (code == '\r' || !text_code_supported(code)) continue;
+        current += advance;
+    }
+    return (current > widest) ? current : widest;
+}
+
+int epd_text_height(const char *text, uint8_t scale)
+{
+    if (text == NULL || scale == 0) return 0;
+
+    int lines = 1;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p == '\n') ++lines;
+    }
+    /* lines glyph rows plus (lines - 1) gaps in between, all scaled. */
+    return (lines * FONT_ASCII_HEIGHT + (lines - 1) * EPD_TEXT_LINE_GAP) * (int)scale;
+}
+
+esp_err_t epd_draw_string_centered(int y, const char *text, uint8_t scale, bool black)
+{
+    if (text == NULL || scale == 0) return ESP_ERR_INVALID_ARG;
+
+    const int x = (EPD_CANVAS_WIDTH - epd_text_width(text, scale)) / 2;
+    return epd_draw_string(x, y, text, scale, black);
+}
+
+/* ---- built-in patterns (drawn on a freshly cleared white canvas) ---------- */
+
+static void pattern_frame_bars(void)
+{
+    /* Pixel-identical to the original epd_show_test_pattern(): a top bar of
+     * seven rows plus a left bar of thirteen columns, XOR-ed so the corner
+     * where they overlap stays white. */
+    for (int y = 0; y < EPD_CANVAS_HEIGHT; ++y) {
+        for (int x = 0; x < EPD_CANVAS_WIDTH; ++x) {
+            canvas_put(x, y, (y <= 6) ^ (x <= 12));
+        }
+    }
+}
+
+static void pattern_checkerboard(void)
+{
+    for (int y = 0; y < EPD_CANVAS_HEIGHT; ++y) {
+        for (int x = 0; x < EPD_CANVAS_WIDTH; ++x) {
+            canvas_put(x, y, (((x / 8) + (y / 8)) & 1) == 0);
+        }
+    }
+}
+
+static void pattern_grid(void)
+{
+    for (int y = 0; y < EPD_CANVAS_HEIGHT; ++y) {
+        for (int x = 0; x < EPD_CANVAS_WIDTH; ++x) {
+            canvas_put(x, y, (x % 16 == 0) || (y % 16 == 0));
+        }
+    }
+}
+
+static void pattern_hlines(void)
+{
+    for (int y = 0; y < EPD_CANVAS_HEIGHT; y += 8) {
+        epd_canvas_hline(0, y, EPD_CANVAS_WIDTH, true);
+    }
+}
+
+static void pattern_vlines(void)
+{
+    for (int x = 0; x < EPD_CANVAS_WIDTH; x += 8) {
+        epd_canvas_vline(x, 0, EPD_CANVAS_HEIGHT, true);
+    }
+}
+
+static void pattern_cross(void)
+{
+    const int cx = EPD_CANVAS_WIDTH / 2;
+    const int cy = EPD_CANVAS_HEIGHT / 2;
+
+    epd_canvas_fill_rect(0, 0, EPD_CANVAS_WIDTH, 1, true);
+    epd_canvas_fill_rect(0, EPD_CANVAS_HEIGHT - 1, EPD_CANVAS_WIDTH, 1, true);
+    epd_canvas_vline(0, 0, EPD_CANVAS_HEIGHT, true);
+    epd_canvas_vline(EPD_CANVAS_WIDTH - 1, 0, EPD_CANVAS_HEIGHT, true);
+
+    epd_canvas_fill_rect(cx - 1, 2, 3, EPD_CANVAS_HEIGHT - 4, true);
+    epd_canvas_fill_rect(2, cy - 1, EPD_CANVAS_WIDTH - 4, 3, true);
+}
+
+static void pattern_diagonal(void)
+{
+    for (int x = 0; x < EPD_CANVAS_WIDTH; ++x) {
+        const int y = (int)(((long)x * (EPD_CANVAS_HEIGHT - 1)) / (EPD_CANVAS_WIDTH - 1));
+        canvas_put(x, y, true);
+        canvas_put(x, (EPD_CANVAS_HEIGHT - 1) - y, true);
+    }
+}
+
+const char *epd_pattern_name(epd_pattern_t pattern)
+{
+    switch (pattern) {
+    case EPD_PATTERN_FRAME_BARS:   return "frame_bars";
+    case EPD_PATTERN_CHECKERBOARD: return "checkerboard";
+    case EPD_PATTERN_GRID:         return "grid";
+    case EPD_PATTERN_HLINES:       return "hlines";
+    case EPD_PATTERN_VLINES:       return "vlines";
+    case EPD_PATTERN_CROSS:        return "cross";
+    case EPD_PATTERN_DIAGONAL:     return "diagonal";
+    case EPD_PATTERN_ALL_BLACK:    return "all_black";
+    case EPD_PATTERN_ALL_WHITE:    return "all_white";
+    default:                       return "unknown";
+    }
+}
+
+esp_err_t epd_draw_pattern(epd_pattern_t pattern)
+{
+    if ((int)pattern < 0 || pattern >= EPD_PATTERN_COUNT) {
+        ESP_LOGE(TAG, "Unknown pattern id %d", (int)pattern);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* Every pattern starts from a known state, exactly like the original
+     * test pattern did, so repeated draws never blend into each other. */
+    ESP_RETURN_ON_ERROR(epd_canvas_clear(pattern == EPD_PATTERN_ALL_BLACK), TAG,
+                        "canvas clear failed");
+
+    switch (pattern) {
+    case EPD_PATTERN_FRAME_BARS:   pattern_frame_bars();   break;
+    case EPD_PATTERN_CHECKERBOARD: pattern_checkerboard(); break;
+    case EPD_PATTERN_GRID:         pattern_grid();         break;
+    case EPD_PATTERN_HLINES:       pattern_hlines();       break;
+    case EPD_PATTERN_VLINES:       pattern_vlines();       break;
+    case EPD_PATTERN_CROSS:        pattern_cross();        break;
+    case EPD_PATTERN_DIAGONAL:     pattern_diagonal();     break;
+    case EPD_PATTERN_ALL_BLACK:
+    case EPD_PATTERN_ALL_WHITE:    break;                  /* clear() did the job */
+    default:                       return ESP_ERR_INVALID_ARG;
+    }
+    return ESP_OK;
+}
+
+esp_err_t epd_flush(void)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    canvas_ensure();
+    ESP_LOGI(TAG, "Flushing %dx%d canvas to panel (full refresh)", EPD_CANVAS_WIDTH, EPD_CANVAS_HEIGHT);
+    return epd_show_bitmap(s_canvas, false);
+}
+
+esp_err_t epd_show_pattern(epd_pattern_t pattern)
+{
+    ESP_RETURN_ON_ERROR(epd_draw_pattern(pattern), TAG, "drawing pattern %s failed",
+                        epd_pattern_name(pattern));
+    return epd_flush();
+}
+
+/* Kept for backwards compatibility with the original bring-up test: it now simply
+ * draws EPD_PATTERN_FRAME_BARS into the canvas and flushes it, which produces the
+ * same 2756 bytes epd_show_bitmap() used to receive, so the picture on the panel
+ * and the refresh sequence are unchanged. */
+esp_err_t epd_show_test_pattern(void)
+{
+    return epd_show_pattern(EPD_PATTERN_FRAME_BARS);
 }
