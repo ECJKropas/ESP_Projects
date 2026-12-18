@@ -1,11 +1,16 @@
 #include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
 #include <dirent.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "sd_card_test.h"
 
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
@@ -25,7 +30,120 @@ static const char *TAG = "SD_TEST";
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
-#define SD_MAX_FREQ_KHZ   4000  /* conservative speed for first bring-up */
+#define SD_MAX_FREQ_KHZ   400   /* 400 kHz: SD SPI identification speed */
+
+/* Raw SPI probe: bypasses the SD protocol stack so wiring faults can be told
+ * apart from driver faults. Drives CMD0 (GO_IDLE_STATE) by hand and dumps what
+ * comes back on MISO.
+ *   0x01 anywhere -> card answered, SPI path is alive
+ *   0xFF only     -> MISO never driven: card unpowered, CS not reaching the
+ *                    card, MISO open, or MISO/MOSI swapped
+ *   0x00 only     -> MISO stuck low: short to GND or a driven pin on MISO */
+static void raw_bus_probe(void)
+{
+    spi_bus_config_t bus_cfg = {
+        .mosi_io_num = SD_PIN_MOSI,
+        .miso_io_num = SD_PIN_MISO,
+        .sclk_io_num = SD_PIN_SCK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4000,
+    };
+    esp_err_t err = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_DISABLED);
+    bool bus_owned = (err == ESP_OK);
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "[probe] SPI bus already initialized, reusing it");
+    } else if (err != ESP_OK) {
+        ESP_LOGW(TAG, "[probe] bus init failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = 400 * 1000,
+        .mode = 0,
+        .spics_io_num = -1,  /* CS driven by hand below */
+        .queue_size = 1,
+    };
+    spi_device_handle_t dev = NULL;
+    err = spi_bus_add_device(SD_SPI_HOST, &dev_cfg, &dev);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "[probe] add device failed: %s", esp_err_to_name(err));
+        if (bus_owned) spi_bus_free(SD_SPI_HOST);
+        return;
+    }
+
+    gpio_config_t cs_cfg = {
+        .pin_bit_mask = (1ULL << SD_PIN_CS),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cs_cfg);
+    gpio_set_level(SD_PIN_CS, 1);  /* idle: card deselected */
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    ESP_LOGI(TAG, "[probe] idle: CS=GPIO%d level=%d, MISO=GPIO%d level=%d",
+             SD_PIN_CS, gpio_get_level(SD_PIN_CS),
+             SD_PIN_MISO, gpio_get_level(SD_PIN_MISO));
+
+    uint8_t eighty[10] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                          0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+    gpio_set_level(SD_PIN_CS, 0);
+
+    /* 80 clocks with CS low: puts the card into native SPI mode. */
+    spi_transaction_t t = {
+        .length = sizeof(eighty) * 8,
+        .tx_buffer = eighty,
+    };
+    spi_device_polling_transmit(dev, &t);
+
+    const uint8_t cmd0[6] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
+    spi_transaction_t ct = {
+        .length = sizeof(cmd0) * 8,
+        .tx_buffer = cmd0,
+    };
+    spi_device_polling_transmit(dev, &ct);
+
+    /* Poll MISO byte by byte: R1 arrives within 1..8 bytes of 0xFF. Keeping
+     * each transfer inside the 4-byte DATA register sidesteps DMA alignment. */
+    uint8_t r1[8] = {0};
+    int got = 0;
+    for (int i = 0; i < (int)sizeof(r1); ++i) {
+        spi_transaction_t rxt = {
+            .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
+            .length = 8,
+            .tx_data = {0xFF, 0xFF, 0xFF, 0xFF},
+        };
+        spi_device_polling_transmit(dev, &rxt);
+        r1[i] = rxt.rx_data[0];
+        got = i + 1;
+        if (r1[i] != 0xFF) break;
+    }
+
+    gpio_set_level(SD_PIN_CS, 1);
+
+    ESP_LOGI(TAG, "[probe] CMD0 response (%d byte(s) read):", got);
+    ESP_LOG_BUFFER_HEX(TAG, r1, got);
+
+    bool answered = false;
+    for (int i = 0; i < (int)sizeof(r1); ++i) {
+        if (r1[i] != 0xFF) {
+            answered = true;
+            break;
+        }
+    }
+    if (answered) {
+        ESP_LOGW(TAG, "[probe] Card drove MISO: wiring is probably fine, suspect clock/supply/timing.");
+    } else {
+        ESP_LOGE(TAG, "[probe] MISO stayed 0xFF: card never drove the bus. Check 3V3 and GND on the module, that MISO is really GPIO%d, that CS is really GPIO%d, and that the card is seated.",
+                 SD_PIN_MISO, SD_PIN_CS);
+    }
+
+    spi_bus_remove_device(dev);
+    if (bus_owned) spi_bus_free(SD_SPI_HOST);
+}
 
 static int list_root_dir(void)
 {
@@ -161,6 +279,10 @@ finish:
     if (bus_up) spi_bus_free(SD_SPI_HOST);
     /* Keep the first error for the caller. */
     if (ret != ESP_OK && report.err == ESP_OK) report.err = ret;
+
+    /* Never mounted: run the bare-SPI probe once so a wiring fault is visible
+     * in the log instead of being reported as a generic timeout. */
+    if (!report.mounted) raw_bus_probe();
 
     if (report.err == ESP_OK) {
         ESP_LOGI(TAG, "SD self test PASSED: %llu MiB, %d root entries, write/read OK",
