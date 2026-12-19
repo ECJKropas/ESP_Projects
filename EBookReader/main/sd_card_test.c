@@ -22,6 +22,9 @@
 #include <string.h>
 #include <dirent.h>
 
+#include "driver/gpio.h"
+#include "soc/soc.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -49,10 +52,21 @@ static const char *TAG = "SD_TEST";
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
-/* The bit-bang sweep proves this card only answers READY at 20 kHz, so the
- * mount has to start there too - at 100 kHz sdspi's own ACMD41 times out
- * (0x107) even though our software path already reached READY. */
-#define SD_MAX_FREQ_KHZ   20    /* slowest legal clock while the card wakes up */
+/* Post-READY clock for the mount. It has NO effect on identification: sdspi
+ * adds the device with the fixed 400 kHz probing clock (SDMMC_FREQ_PROBING) and
+ * sdmmc_init_host_frequency() only switches up when this value is ABOVE
+ * 400 kHz. Anything below 400 is silently ignored, so keeping it at 400 makes
+ * the log tell the truth. */
+#define SD_MAX_FREQ_KHZ   400
+
+/* Experiment B: the bit-bang path reaches READY, but the SDSPI driver then
+ * fails ACMD41 with 0x107. Both bring-ups run back to back without a power
+ * cycle in between, so the software one may be leaving the card in a state the
+ * driver cannot recover from. This switch removes the probe and the bit-bang
+ * entirely: a cold boot (card VCC pulled for >=5 s) then leaves the SDSPI
+ * driver as the only thing that ever touched the card. Set to 0 for the old
+ * probe -> bit-bang -> mount flow. */
+#define SD_TEST_SKIP_BITBANG  0
 
 /* 50 kHz. The spec allows 100..400 kHz for identification, but slower is
  * strictly safer across jumper wires, and 50 kHz costs us 20 ms per command. */
@@ -574,18 +588,53 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     int mosi = SD_PIN_MOSI;
     int miso = SD_PIN_MISO;
 
-    ESP_LOGI(TAG, "Starting: CS=GPIO%d SCK=GPIO%d, probing MOSI/MISO both ways",
-             SD_PIN_CS, SD_PIN_SCK);
+    /* R1 tracing. The driver only prints each command's raw R1 at DEBUG, and
+     * DEBUG code is compiled out unless CONFIG_LOG_MAXIMUM_LEVEL >= DEBUG
+     * (sdkconfig: LOG_MAXIMUM_LEVEL_DEBUG). CONFIG_LOG_DEFAULT_LEVEL stays INFO
+     * so nothing else gets noisy -- only the SD tags below are raised. */
+    esp_log_level_set("sdspi_host", ESP_LOG_DEBUG);
+    esp_log_level_set("sdspi_transaction", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_common", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_cmd", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_init", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_req", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_sd", ESP_LOG_DEBUG);
 
     sd_probe_t pa;
     sd_probe_t pb;
+    memset(&pa, 0, sizeof(pa));
+    memset(&pb, 0, sizeof(pb));
+    pa.state = SD_PROBE_NO_DRIVE;
+    pa.first = 0xFF;
+    pb.state = SD_PROBE_NO_DRIVE;
+    pb.first = 0xFF;
+
+#if SD_TEST_SKIP_BITBANG
+    /* Experiment B: nothing probes the bus and nothing bit-bangs the card. The
+     * GPIO23/19 pair is the mapping the earlier probe already proved correct,
+     * so it is simply declared here instead of being measured again. */
+    report.bus_ok = true;   /* not measured here: assumed from the earlier runs */
+    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d native", mosi, miso);
+    snprintf(report.init_note, sizeof(report.init_note), "bit-bang skipped");
+    ESP_LOGI(TAG, "Starting: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SDSPI only",
+             SD_PIN_CS, SD_PIN_SCK, mosi, miso);
+    ESP_LOGW(TAG, "Experiment B: probe and bit-bang power-up skipped on purpose.");
+    ESP_LOGW(TAG, "Cold boot only counts if the card VCC was pulled for >=5 s; the");
+    ESP_LOGW(TAG, "SDSPI driver below must be the first thing to talk to the card.");
+    /* The bit-bang helpers stay compiled but unreachable in this mode; reference
+     * them so -Wunused-function does not turn the experiment into a build error. */
+    (void)one_probe;
+    (void)bb_full_init;
+    (void)log_probe;
+    (void)log_advice;
+#else
+    ESP_LOGI(TAG, "Starting: CS=GPIO%d SCK=GPIO%d, probing MOSI/MISO both ways",
+             SD_PIN_CS, SD_PIN_SCK);
+
     one_probe(SD_PIN_MOSI, SD_PIN_MISO, "pin.toml mapping (MOSI=GPIO19, MISO=GPIO23)", &pa);
     log_probe(&pa);
 
-    memset(&pb, 0, sizeof(pb));
     pb.name = "swapped mapping (MOSI=GPIO23, MISO=GPIO19)";
-    pb.state = SD_PROBE_NO_DRIVE;
-    pb.first = 0xFF;
     if (pa.state != SD_PROBE_OK) {
         one_probe(SD_PIN_MISO, SD_PIN_MOSI, pb.name, &pb);
         log_probe(&pb);
@@ -602,7 +651,9 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         ESP_LOGW(TAG, "MOSI and MISO are swapped relative to docs/pin.toml; continuing with MOSI=GPIO%d MISO=GPIO%d",
                  mosi, miso);
     }
+#endif
 
+#if !SD_TEST_SKIP_BITBANG
     sd_init_t init;
     memset(&init, 0, sizeof(init));
     init.state = SD_PROBE_NO_DRIVE;
@@ -642,13 +693,24 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         ESP_LOGE(TAG, "[init]  verdict: card is alive (CMD0 re-answered 0x%02X) but never leaves idle after %d rounds",
                  init.live_cmd0, init.tries);
     }
+#endif
 
-    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI3 @ %d kHz",
-             SD_MOUNT_POINT, SD_PIN_CS, SD_PIN_SCK, mosi, miso, SD_MAX_FREQ_KHZ);
+    /* The card identification phase does NOT run at SD_MAX_FREQ_KHZ.
+     * sdspi_host_init_device() adds the SPI device with configure_spi_dev(slot,
+     * SDMMC_FREQ_PROBING * 1000), i.e. 400 kHz, and sdmmc_init_host_frequency()
+     * only switches the clock up when card->max_freq_khz is ABOVE 400 kHz. With
+     * max_freq_khz = 20 the switch never happens, so CMD0/CMD8/ACMD41 below all
+     * run at 400 kHz - twenty times faster than the only rate the bit-bang sweep
+     * could hold. Keep that in mind when reading the 0x107. */
+    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d",
+             SD_MOUNT_POINT, SD_PIN_CS, SD_PIN_SCK, mosi, miso);
+    ESP_LOGW(TAG, "Identification runs at the fixed 400 kHz sdspi probing clock;"
+                  " max_freq_khz=%d only applies after the card is READY", SD_MAX_FREQ_KHZ);
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.slot = SD_SPI_HOST;
     host.max_freq_khz = SD_MAX_FREQ_KHZ;
+    host.command_timeout_ms = 3000;   /* SD 规范要求 ACMD41 超时 > 1 s */
 
     spi_bus_config_t bus_cfg = {
         .mosi_io_num = mosi,
@@ -658,7 +720,28 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
     };
+    ESP_LOGI(TAG, "=== BEFORE spi_bus_initialize ===");
+    gpio_dump_io_configuration(stdout,
+        (1ULL << SD_PIN_CS) |
+        (1ULL << SD_PIN_SCK) |
+        (1ULL << mosi) |
+        (1ULL << miso));
+    
+    ESP_LOGI(TAG, "=== ALL GPIO BEFORE SPI ===");
+    gpio_dump_io_configuration(stdout, SOC_GPIO_VALID_GPIO_MASK);
+
     ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SDSPI_DEFAULT_DMA);
+
+    ESP_LOGI(TAG, "=== AFTER spi_bus_initialize ===");
+    gpio_dump_io_configuration(stdout,
+        (1ULL << SD_PIN_CS) |
+        (1ULL << SD_PIN_SCK) |
+        (1ULL << mosi) |
+        (1ULL << miso));
+    
+    ESP_LOGI(TAG, "=== ALL GPIO AFTER SPI ===");
+    gpio_dump_io_configuration(stdout, SOC_GPIO_VALID_GPIO_MASK);
+
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(ret));
         goto finish;
@@ -683,10 +766,18 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         } else if (report.card_ready) {
             ESP_LOGE(TAG, "Card init failed (%s) although bit-bang reached READY: the fault is in"
                           " the SPI/SDSPI layer, not on the wire.", esp_err_to_name(ret));
+#if SD_TEST_SKIP_BITBANG
+        } else {
+            ESP_LOGE(TAG, "Card init failed (%s) on the first and only bring-up: no earlier"
+                          " init state is involved, so judge this run on its own.",
+                     esp_err_to_name(ret));
+        }
+#else
         } else {
             ESP_LOGE(TAG, "Card init failed (%s), consistent with the bit-bang result above.",
                      esp_err_to_name(ret));
         }
+#endif
         goto finish;
     }
 
