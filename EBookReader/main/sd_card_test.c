@@ -42,21 +42,30 @@ static const char *TAG = "SD_TEST";
  * (the VSPI assignment, same as the old main.c), so both are probed. */
 #define SD_PIN_CS     5
 #define SD_PIN_SCK    18
-#define SD_PIN_MOSI   19
-#define SD_PIN_MISO   23
+#define SD_PIN_MOSI   23   /* 23 first: the v4 run proved the card answers here */
+#define SD_PIN_MISO   19
 
 #define SD_SPI_HOST       SPI3_HOST
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
-#define SD_MAX_FREQ_KHZ   100   /* slowest legal clock while the card wakes up */
+/* The bit-bang sweep proves this card only answers READY at 20 kHz, so the
+ * mount has to start there too - at 100 kHz sdspi's own ACMD41 times out
+ * (0x107) even though our software path already reached READY. */
+#define SD_MAX_FREQ_KHZ   20    /* slowest legal clock while the card wakes up */
 
 /* 50 kHz. The spec allows 100..400 kHz for identification, but slower is
  * strictly safer across jumper wires, and 50 kHz costs us 20 ms per command. */
 #define BB_HALF_US        10
-#define ACMD41_MAX_TRIES  600   /* 600 x 2 ms = 1.2 s of polling per attempt */
-#define ACMD41_POLL_MS    2
+#define BB_HALF_US_SLOW   25    /* ~20 kHz, second pass if 50 kHz never finishes */
+#define ACMD41_MAX_TRIES  100   /* 100 x 10 ms = 1 s of polling per attempt */
+#define ACMD41_POLL_MS    10
+#define ACMD41_WAKE_EVERY 8     /* try to wake a silent card every N rounds */
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
+#define BB_R1_WAIT_BYTES  64    /* NCR wait. 16 bytes (~2.6 ms at 50 kHz) is
+                                 * only enough for an idle card; a card that is
+                                 * busy inside power-up keeps MISO high far
+                                 * longer and looks dead at 0xFF otherwise. */
 
 typedef enum {
     SD_PROBE_OK = 0,      /* valid R1 0x01 received */
@@ -87,10 +96,12 @@ typedef struct {
     bool hcs_retry;       /* needed the HCS=0 retry */
     uint8_t live_cmd0;    /* R1 of a post-failure CMD0 (0xFF = card gone) */
     bool restart_ok;      /* full 74-clock + CMD0/CMD8 restart succeeded */
+    bool slow_ok;         /* card only reached READY at the slow clock */
 } sd_init_t;
 
 static int s_bb_mosi;
 static int s_bb_miso;
+static uint32_t s_half_us = BB_HALF_US;
 
 static uint8_t bb_transfer(uint8_t out)
 {
@@ -98,11 +109,11 @@ static uint8_t bb_transfer(uint8_t out)
     for (int bit = 0; bit < 8; ++bit) {
         gpio_set_level(s_bb_mosi, (out & 0x80) ? 1 : 0);
         out = (uint8_t)(out << 1);
-        esp_rom_delay_us(BB_HALF_US);
+        esp_rom_delay_us(s_half_us);
         gpio_set_level(SD_PIN_SCK, 1);        /* mode 0: sample on rising edge */
         esp_rom_delay_us(1);
         in = (uint8_t)((in << 1) | (gpio_get_level(s_bb_miso) ? 1 : 0));
-        esp_rom_delay_us(BB_HALF_US > 1 ? BB_HALF_US - 1 : 1);
+        esp_rom_delay_us(s_half_us > 1 ? s_half_us - 1 : 1);
         gpio_set_level(SD_PIN_SCK, 0);
     }
     return in;
@@ -177,7 +188,7 @@ static uint8_t bb_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
     uint8_t r1 = 0xFF;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < BB_R1_WAIT_BYTES; ++i) {
         uint8_t r = bb_transfer(0xFF);
         if ((r & 0x80) == 0) { r1 = r; break; }
     }
@@ -204,7 +215,7 @@ static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
     uint8_t r1 = 0xFF;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < BB_R1_WAIT_BYTES; ++i) {
         uint8_t r = bb_transfer(0xFF);
         if ((r & 0x80) == 0) { r1 = r; break; }
     }
@@ -286,6 +297,7 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
                             uint8_t *first, uint8_t *live_cmd0, bool log_detail)
 {
     uint8_t last = 0xFF;
+    int wakes = 0, wakes_ok = 0;
     *first = 0xFF;
     *cmd55_last = 0xFF;
     if (live_cmd0 != NULL) *live_cmd0 = 0xFF;
@@ -300,20 +312,50 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
         *tries = i + 1;
 
         if (log_detail) {
-            bool hit = (i < 3) || (i == 10) || (i == 50) || (i == 150) ||
-                       (i == 300) || (i == ACMD41_MAX_TRIES - 1);
+            bool hit = (i < BB_LOG_FIRST) || (i == 4) || (i == 8) || (i == 16) ||
+                       (i == 32) || (i == ACMD41_MAX_TRIES - 1);
             if (hit) {
                 ESP_LOGI(TAG, "[init]  round %d: CMD55=0x%02X CMD41=0x%02X", i, r55, r41);
             }
         }
         if (r41 == 0x00) break;
 
-        /* v3 waited 10 ms with a dead bus between rounds. A card that is still
-         * running its power-up sequence wants clock edges, so keep feeding
-         * them: every round now ends with clocks instead of silence. */
+        /* Wake-up probe. A card that goes silent on both CMD55 and CMD41 either
+         * is busy in power-up or reset itself mid-init. A fresh 74-clock burst
+         * plus CMD0 tells them apart: a card that reset answers R1=0x01, a busy
+         * one stays silent. CMD8 is re-issued afterwards so the card is left in
+         * the state ACMD41 expects. */
+        if (r55 == 0xFF && r41 == 0xFF && ((i + 1) % ACMD41_WAKE_EVERY) == 0) {
+            bb_clock_bytes(9);
+            uint8_t r0 = bb_cmd(0, 0, 0x95);
+            ++wakes;
+            if (log_detail || r0 == 0x01) {
+                ESP_LOGW(TAG, "[init]  round %d: silent, CMD0 wake -> R1=0x%02X", i, r0);
+            }
+            if (r0 == 0x01) {
+                ++wakes_ok;
+                if (live_cmd0 != NULL) *live_cmd0 = r0;
+                uint8_t r7w[4];
+                uint8_t r8w = bb_cmd_with_r7(8, 0x1AA, 0x87, r7w);
+                if (log_detail) {
+                    ESP_LOGW(TAG, "[init]  round %d: card came back, CMD8 -> R1=0x%02X",
+                             i, r8w);
+                }
+            }
+        }
+
+        /* Keep clock edges flowing while the card runs its power-up, and always
+         * burn at least one kernel tick. ACMD41_POLL_MS rounds down to zero
+         * ticks on a 100 Hz kernel, and vTaskDelay(0) does not yield, so IDLE0
+         * starves and the task watchdog fires before the loop can finish. */
         bb_clock_bytes(4);
-        vTaskDelay(pdMS_TO_TICKS(ACMD41_POLL_MS));
-        if ((i & 0x1F) == 0x1F) bb_clock_bytes(4);
+        TickType_t wait = pdMS_TO_TICKS(ACMD41_POLL_MS);
+        vTaskDelay(wait ? wait : 1);
+    }
+
+    if (wakes > 0) {
+        ESP_LOGW(TAG, "[init]  CMD0 wake sent %d time(s); card answered %d time(s)",
+                 wakes, wakes_ok);
     }
 
     /* Liveness check. "card browned out and reset" and "card is busy inside
@@ -329,14 +371,21 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
     return last;
 }
 
-static void bb_full_init(int mosi, int miso, sd_init_t *res)
+/* One complete identification attempt at a given clock. Returns true when the
+ * card reaches READY (R1=0x00 after ACMD41). */
+static bool bb_identify_pass(int mosi, int miso, uint32_t half_us, sd_init_t *res)
 {
-    memset(res, 0, sizeof(*res));
+    s_half_us = half_us;
     res->cmd0 = 0xFF;
     res->cmd8 = 0xFF;
     res->acmd41_first = 0xFF;
     res->acmd41_last = 0xFF;
     res->cmd55_last = 0xFF;
+    res->live_cmd0 = 0xFF;
+    res->state = SD_PROBE_NO_DRIVE;
+
+    ESP_LOGI(TAG, "[init]  --- pass at %u kHz (half period %u us) ---",
+             (unsigned)(500u / half_us), (unsigned)half_us);
 
     bb_pins_acquire(mosi, miso);
     bb_clock_bytes(10);                   /* CS high, >= 74 clocks */
@@ -345,9 +394,8 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
     res->cmd0 = r1;
     ESP_LOGI(TAG, "[init]  CMD0  -> R1=0x%02X", r1);
     if (r1 != 0x01) {
-        res->state = SD_PROBE_NO_DRIVE;
         bb_pins_release();
-        return;
+        return false;
     }
 
     uint8_t r7[4];
@@ -356,7 +404,6 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
     res->v2 = (r1 == 0x01 && r7[2] == 0x01 && r7[3] == 0xAA);
     ESP_LOGI(TAG, "[init]  CMD8  -> R1=0x%02X, echo=%02X %02X %02X %02X (%s)",
              r1, r7[0], r7[1], r7[2], r7[3], res->v2 ? "SD v2" : "no valid v2 echo");
-
     /* HCS=1 asks for high capacity. A card that ignores it still answers 0x01
      * until it is done, so a stubborn 0x01 means "not finished", not "wrong". */
     int tries = 0;
@@ -389,54 +436,42 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
     if (last == 0x00) {
         res->state = SD_PROBE_OK;
         bb_pins_release();
+        return true;
+    }
+
+    /* Either the card is gone (CMD0 after the loop also read 0xFF) or it is
+     * alive but never finishes power-up. The caller decides what to try next. */
+    res->state = (res->live_cmd0 == 0xFF) ? SD_PROBE_NO_DRIVE : SD_PROBE_ODD_R1;
+    bb_pins_release();
+    return false;
+}
+
+/* 50 kHz first; if the card never leaves idle, run the whole sequence again at
+ * 20 kHz. A card that only completes at the slower clock points at marginal
+ * signal integrity (long jumpers, no ground return, weak pull-up), not a dead
+ * card - so the slower pass is a real diagnostic, not just a retry. */
+static void bb_full_init(int mosi, int miso, sd_init_t *res)
+{
+    memset(res, 0, sizeof(*res));
+
+    if (bb_identify_pass(mosi, miso, BB_HALF_US, res)) return;
+
+    ESP_LOGW(TAG, "[init]  pass 1 failed (CMD0=0x%02X CMD8=0x%02X live CMD0=0x%02X),"
+                  " retrying at 20 kHz", res->cmd0, res->cmd8, res->live_cmd0);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    sd_init_t slow;
+    memset(&slow, 0, sizeof(slow));
+    if (bb_identify_pass(mosi, miso, BB_HALF_US_SLOW, &slow)) {
+        slow.slow_ok = true;
+        *res = slow;
+        ESP_LOGW(TAG, "[init]  card only came up at 20 kHz - signal integrity is marginal");
         return;
     }
 
-    /* Still not ready. Restart the whole sequence: a card that glitched during
-     * power-up only recovers on a fresh CMD0, and a second full cycle also
-     * shows whether the card survives being selected twice. */
-    ESP_LOGW(TAG, "[init]  ACMD41 never completed; restarting 74 clocks + CMD0 + CMD8");
-    bb_pins_release();
-    vTaskDelay(pdMS_TO_TICKS(20));
-    bb_pins_acquire(mosi, miso);
-    bb_clock_bytes(10);
-
-    uint8_t r0r = bb_cmd(0, 0, 0x95);
-    ESP_LOGI(TAG, "[init]  restart CMD0 -> R1=0x%02X", r0r);
-    if (r0r == 0x01) {
-        uint8_t r7r[4];
-        uint8_t r8r = bb_cmd_with_r7(8, 0x1AA, 0x87, r7r);
-        ESP_LOGI(TAG, "[init]  restart CMD8 -> R1=0x%02X echo=%02X %02X %02X %02X",
-                 r8r, r7r[0], r7r[1], r7r[2], r7r[3]);
-        if (r8r == 0x01) {
-            int tries3 = 0;
-            uint8_t l55 = 0xFF, lfirst = 0xFF, live3 = 0xFF;
-            uint8_t l3 = acmd41_round(0x40000000u, &tries3, &l55, &lfirst, &live3, true);
-            res->tries += tries3;
-            res->cmd55_last = l55;
-            res->acmd41_last = l3;
-            if (live3 != 0xFF) res->live_cmd0 = live3;
-            ESP_LOGI(TAG, "[init]  restart ACMD41 -> CMD55=0x%02X CMD41=0x%02X after %d round%s",
-                     l55, l3, tries3, l3 == 0x00 ? " (ready)" : "");
-            if (l3 == 0x00) {
-                res->restart_ok = true;
-                res->state = SD_PROBE_OK;
-                bb_pins_release();
-                return;
-            }
-        }
-    }
-
-    /* Two failed passes. live_cmd0 separates the two causes: 0x01 means the
-     * card is alive and simply never finishes power-up (supply sag or timing),
-     * 0xFF means it stopped answering after CMD8 (brown-out / wiring). */
-    if (res->live_cmd0 == 0xFF) {
-        res->state = SD_PROBE_NO_DRIVE;
-    } else {
-        res->state = SD_PROBE_ODD_R1;
-    }
-
-    bb_pins_release();
+    /* Keep the pass-1 record: that is the pass which saw the card answer
+     * CMD0/CMD8, and it is what the advice below keys on. */
+    ESP_LOGE(TAG, "[init]  pass 2 at 20 kHz failed as well");
 }
 
 static void log_advice(const sd_probe_t *a, const sd_probe_t *b, const sd_init_t *init)
@@ -590,9 +625,15 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     if (report.card_ready) {
         snprintf(report.init_note, sizeof(report.init_note), "ready:%drd%s%s",
                  init.tries, init.hcs_retry ? " HCS0" : "",
-                 init.restart_ok ? " after restart" : "");
-        ESP_LOGI(TAG, "[init]  verdict: card reached READY over bit-bang, wire and supply are fine%s",
-                 init.restart_ok ? " (only after a full restart: marginal supply or timing)" : "");
+                 init.slow_ok ? " at20k" : "");
+        if (init.slow_ok) {
+            ESP_LOGW(TAG, "[init]  verdict: card reached READY, but only at 20 kHz - margin is thin");
+            ESP_LOGW(TAG, "[init]  tighten the wiring (short leads, shared GND, 10k pull-up on MISO)");
+            ESP_LOGW(TAG, "[init]  before trusting it at %d kHz for the mount below",
+                     SD_MAX_FREQ_KHZ);
+        } else {
+            ESP_LOGI(TAG, "[init]  verdict: card reached READY over bit-bang, wire and supply are fine");
+        }
     } else if (init.live_cmd0 == 0xFF) {
         snprintf(report.init_note, sizeof(report.init_note), "dead: CMD0 also 0xFF");
         ESP_LOGE(TAG, "[init]  verdict: card stopped answering - CMD0 after the ACMD41 loop read 0xFF too");
