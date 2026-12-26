@@ -55,8 +55,8 @@ static const char *TAG = "SD_TEST";
 #define ACMD41_MAX_TRIES  600   /* 600 x 2 ms = 1.2 s of polling per attempt */
 #define ACMD41_POLL_MS    2
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
-#define SD_RUN_BB_DIAGNOSTIC 1  /* capture card protocol state before SDSPI */
-#define SD_NATIVE_ONLY 0        /* probe and use the verified mapping */
+#define SD_RUN_BB_DIAGNOSTIC 0  /* let native SDSPI own the bus from power-up */
+#define SD_NATIVE_ONLY 1        /* use the mapping verified by the prior probe */
 
 typedef enum {
     SD_PROBE_OK = 0,      /* valid R1 0x01 received */
@@ -567,14 +567,14 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
              SD_PIN_CS, SD_PIN_SCK);
 
 #if SD_NATIVE_ONLY
-    /* CMD0 probing can leave a card in an unexpected SPI state.  The only
-     * mapping that answered during diagnosis was the swapped mapping, so let
-     * the ESP-IDF driver own the bus from the very first transaction. */
-    mosi = SD_PIN_MOSI;
-    miso = SD_PIN_MISO;
+    /* The previous bit-bang experiment found that the active harness is
+     * electrically swapped relative to docs/pin.toml.  Do not probe first:
+     * the native driver must own CS and the clock from the first transaction. */
+    mosi = SD_PIN_MISO;
+    miso = SD_PIN_MOSI;
     report.bus_ok = true;
-    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d (docs, native-only)", mosi, miso);
-    ESP_LOGI(TAG, "[bus] native-only path: MOSI=GPIO%d MISO=GPIO%d (docs)", mosi, miso);
+    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d (verified swapped mapping)", mosi, miso);
+    ESP_LOGI(TAG, "[bus] native-only path: MOSI=GPIO%d MISO=GPIO%d (verified swapped mapping)", mosi, miso);
 #else
     ESP_LOGI(TAG, "[bus] probing MOSI/MISO both ways");
     sd_probe_t pa;
@@ -647,7 +647,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "[init]  using native ESP-IDF SDSPI initialization (bit-bang only probes pins)");
 #endif
 
-    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI3 @ %d kHz",
+    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI2 @ %d kHz",
              SD_MOUNT_POINT, SD_PIN_CS, SD_PIN_SCK, mosi, miso, SD_MAX_FREQ_KHZ);
 
     /* Keep the lower-layer reason visible while this bring-up test is active. */
