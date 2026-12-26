@@ -4,6 +4,7 @@ idf_component_register(
         "epd_il0376f.c"
         "storage.c"
         "sd_card_test.c"
+        "reader.c"
     INCLUDE_DIRS
         "."
     REQUIRES
