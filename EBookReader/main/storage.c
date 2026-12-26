@@ -161,7 +161,8 @@ esp_err_t storage_mount(void)
 
     ESP_LOGI(TAG, "storage mounted at %s: %.8s, %llu MiB",
              STORAGE_MOUNT_POINT, card->cid.name,
-             (unsigned long long)(card->csd.capacity / (1024ULL * 1024ULL)));
+             (unsigned long long)((uint64_t)card->csd.capacity * card->csd.sector_size
+                                  / (1024ULL * 1024ULL)));
     return ESP_OK;
 }
 

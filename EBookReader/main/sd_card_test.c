@@ -763,7 +763,9 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "Filesystem mounted at %s", SD_MOUNT_POINT);
     if (card != NULL) {
         sdmmc_card_print_info(stdout, card);
-        report.capacity_mb = (uint32_t)(card->csd.capacity / (1024ULL * 1024ULL));
+        /* csd.capacity counts sectors, not bytes: 1947648 x 512 = 951 MiB. */
+        report.capacity_mb = (uint32_t)(((uint64_t)card->csd.capacity * card->csd.sector_size)
+                                        / (1024ULL * 1024ULL));
         ESP_LOGI(TAG, "Card name: %.8s, capacity: %llu MiB",
                  card->cid.name, (unsigned long long)report.capacity_mb);
     }
