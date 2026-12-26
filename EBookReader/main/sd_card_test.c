@@ -29,7 +29,6 @@
 
 #include "esp_log.h"
 #include "esp_rom_sys.h"
-#include "esp_task_wdt.h"
 #include "esp_vfs_fat.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -54,7 +53,7 @@ static const char *TAG = "SD_TEST";
  * strictly safer across jumper wires, and 50 kHz costs us 20 ms per command. */
 #define BB_HALF_US        10
 #define ACMD41_MAX_TRIES  600   /* 600 x 2 ms = 1.2 s of polling per attempt */
-#define ACMD41_POLL_MS    2
+#define ACMD41_POLL_MS    10
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
 #define SD_RUN_BB_DIAGNOSTIC 1  /* use the verified bit-bang protocol path */
 #define SD_NATIVE_ONLY 1        /* use the mapping verified by the prior probe */
@@ -549,12 +548,6 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
             }
         }
         if (r41 == 0x00) break;
-
-        /* bb_transfer is deliberately CPU-timed and occupies CPU0 for several
-         * milliseconds per command.  Feed the task watchdog during the long
-         * card power-up wait so a slow card is reported as a protocol failure,
-         * not as an unrelated watchdog reset. */
-        esp_task_wdt_reset();
 
         /* v3 waited 10 ms with a dead bus between rounds. A card that is still
          * running its power-up sequence wants clock edges, so keep feeding
