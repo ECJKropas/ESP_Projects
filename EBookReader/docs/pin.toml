@@ -1,8 +1,8 @@
 [MicroSDReader]
-CS = "GPIO25"
-SCK = "GPIO27"
-MOSI = "GPIO32"
-MISO = "GPIO33"
+CS = "GPIO5"
+SCK = "GPIO18"
+MOSI = "GPIO23"
+MISO = "GPIO19"
 
 [PassiveBuzzer]
 "I/O" = "GPIO13"

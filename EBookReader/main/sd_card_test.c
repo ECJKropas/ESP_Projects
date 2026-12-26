@@ -37,11 +37,12 @@
 
 static const char *TAG = "SD_TEST";
 
-/* Active harness wiring (verified by the bare-bus CMD0 probe). */
+/* Active harness wiring, matching docs/pin.toml [MicroSDReader].
+ * Verified by the bare-bus CMD0 probe: MOSI=GPIO23, MISO=GPIO19 (VSPI). */
 #define SD_PIN_CS     5
 #define SD_PIN_SCK    18
-#define SD_PIN_MOSI   19
-#define SD_PIN_MISO   23
+#define SD_PIN_MOSI   23
+#define SD_PIN_MISO   19
 
 #define SD_SPI_HOST       SPI3_HOST
 #define SD_MOUNT_POINT    "/sdcard"
@@ -407,9 +408,11 @@ static uint8_t bb_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
     frame[5] = crc;
 
     gpio_set_level(SD_PIN_CS, 0);
-    /* Start the command immediately after CS goes low.  ESP-IDF's SDSPI
-     * host does not insert a dummy byte here; some cards otherwise lose the
-     * following application-command prefix. */
+    /* One 0xFF lead-in byte after CS goes low gives the card a clock window
+     * to sync its SPI receiver before the command frame.  This was the only
+     * bit-bang timing that reached ACMD41 READY (5d7b7de); removing it in
+     * 436939b regressed both bit-bang and hardware SPI (CMD0 R1=0x09). */
+    bb_transfer(0xFF);
 
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
@@ -440,6 +443,7 @@ static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7
     frame[5] = crc;
 
     gpio_set_level(SD_PIN_CS, 0);
+    bb_transfer(0xFF);                    /* CS-low lead-in clocks */
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
     uint8_t r1 = 0xFF;
@@ -870,23 +874,21 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
              SD_PIN_CS, SD_PIN_SCK);
 
 #if SD_NATIVE_ONLY
-    /* The previous bit-bang experiment found that the active harness is
-     * electrically swapped relative to docs/pin.toml.  Do not probe first:
-     * the native driver must own CS and the clock from the first transaction. */
-    mosi = SD_PIN_MISO;
-    miso = SD_PIN_MOSI;
+    /* docs/pin.toml now records the verified VSPI mapping, so no swap is
+     * needed.  Do not probe first: the native driver must own CS and the
+     * clock from the first transaction. */
     report.bus_ok = true;
-    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d (verified swapped mapping)", mosi, miso);
-    ESP_LOGI(TAG, "[bus] native-only path: MOSI=GPIO%d MISO=GPIO%d (verified swapped mapping)", mosi, miso);
+    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d (verified VSPI mapping)", mosi, miso);
+    ESP_LOGI(TAG, "[bus] native-only path: MOSI=GPIO%d MISO=GPIO%d (verified VSPI mapping)", mosi, miso);
 #else
     ESP_LOGI(TAG, "[bus] probing MOSI/MISO both ways");
     sd_probe_t pa;
     sd_probe_t pb;
-    one_probe(SD_PIN_MOSI, SD_PIN_MISO, "verified mapping (MOSI=GPIO19, MISO=GPIO23)", &pa);
+    one_probe(SD_PIN_MOSI, SD_PIN_MISO, "verified mapping (MOSI=GPIO23, MISO=GPIO19)", &pa);
     log_probe(&pa);
 
     memset(&pb, 0, sizeof(pb));
-    pb.name = "swapped mapping (MOSI=GPIO23, MISO=GPIO19)";
+    pb.name = "reversed mapping (MOSI=GPIO19, MISO=GPIO23)";
     pb.state = SD_PROBE_NO_DRIVE;
     pb.first = 0xFF;
     if (pa.state != SD_PROBE_OK) {
