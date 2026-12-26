@@ -5,7 +5,8 @@
 #include "esp_err.h"
 
 #include "epd_il0376f.h"
-#include "sd_card_test.h"
+#include "storage.h"
+#include "sd_card_test.h"   /* bench self test only, never on the boot path */
 
 /* WF0213T1PCZ04 (IL0376F, 104x212 mono) panel bring-up test.
  * Original BUSY pull-up test preserved verbatim in main_busy_pullup_test.c.bak.
@@ -19,6 +20,10 @@ static const char *TAG = "EPD_TEST";
 
 #define EPD_TEST_INTERVAL_MS  30000  /* full refresh cadence, protects the panel */
 #define EPD_RETRY_INTERVAL_MS 10000  /* never retry back-to-back */
+
+/* 0 = production boot path: storage_mount() only.
+ * 1 = bench build: run sd_card_selftest() (bit-bang diagnostics) instead. */
+#define RUN_SD_STORAGE_SELFTEST 0
 
 #define DEMO_TEXT   "ABCDEFG HIJKLMN"
 #define DEMO_SCALE  1
@@ -50,15 +55,32 @@ void app_main(void)
     ESP_LOGI(TAG, "WF0213T1PCZ04 / IL0376F e-paper test starting");
     ESP_LOGI(TAG, "Panel 104x212 mono, LUTs from seller sample, BUSY=GPIO%d", EPD_PIN_BUSY);
 
-    /* MicroSD bring-up self test. The card sits on SPI3_HOST (GPIO 5/18/19/23)
-     * while the panel keeps SPI2_HOST (GPIO 14/13/33), so both can run in one
-     * boot. Result goes to the log; the panel loop below is unchanged. */
+    /* MicroSD: the boot path mounts the storage layer and nothing else. The
+     * bring-up self test (bit-bang power-up diagnostics, write/read, mount
+     * idempotency) belongs to the bench and must never run here; build with
+     * -DRUN_SD_STORAGE_SELFTEST=1 set below for a dedicated bench build.
+     * The card sits on SPI3_HOST (GPIO 5/18/19/23) while the panel keeps
+     * SPI2_HOST (GPIO 14/13/33), so both can run in one boot. A missing or
+     * unreadable card is logged and never blocks the panel demo. */
+#if RUN_SD_STORAGE_SELFTEST
     sd_card_report_t sd = {0};
     sd_card_selftest(&sd);
     ESP_LOGI(TAG, "SD summary: bus_ok=%d card_ready=%d mounted=%d write_read=%d files=%d capacity=%llu MiB err=%s",
              (int)sd.bus_ok, (int)sd.card_ready, (int)sd.mounted, (int)sd.write_read_ok,
              sd.file_count, (unsigned long long)sd.capacity_mb, esp_err_to_name(sd.err));
     ESP_LOGI(TAG, "SD detail: mapping=[%s] init=[%s]", sd.bus_note, sd.init_note);
+#else
+    esp_err_t storage_err = storage_mount();
+    if (storage_err == ESP_OK) {
+        sdmmc_card_t *card = storage_card();
+        ESP_LOGI(TAG, "SD storage ready at %s, %.8s %llu MiB",
+                 STORAGE_MOUNT_POINT, card ? card->cid.name : "",
+                 (unsigned long long)(card ? card->csd.capacity / (1024ULL * 1024ULL) : 0));
+    } else {
+        ESP_LOGW(TAG, "SD storage unavailable (%s); the panel demo continues without it",
+                 esp_err_to_name(storage_err));
+    }
+#endif
 
     ESP_ERROR_CHECK(epd_init());
     vTaskDelay(pdMS_TO_TICKS(500));
