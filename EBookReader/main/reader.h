@@ -11,7 +11,8 @@
  *
  * Layout contract (fixed, matches the product spec):
  *   - the first *.txt in the directory, ordered by file name, is opened;
- *   - hard input limit 256 KiB (no 32 KiB truncation);
+ *   - hard input limit 1 MiB, and at most READER_MAX_PAGES pages (no 32 KiB
+ *     truncation);
  *   - '\r' is dropped, blank lines and separator lines ("---", "===", "***",
  *     only - = * and at least 3 chars) are ignored;
  *   - a line whose first character is neither space nor tab, that is not a
@@ -25,9 +26,9 @@
  * Memory contract: the book is NEVER held in RAM. reader_open_dir() streams the
  * file once to build a page index (8 bytes per page, allocated in 64-page
  * blocks so no single allocation grows large), and the text of a page is read
- * back from the card on demand into a fixed 512-byte cache. A 256 KiB book
- * therefore needs a few KiB of heap instead of 256 KiB, independent of heap
- * fragmentation.
+ * back from the card on demand into a fixed 512-byte cache. A 1 MiB book
+ * therefore needs at most a 64 KiB page index instead of 1 MiB of contiguous
+ * heap, independent of heap fragmentation.
  *
  * Text is handed out as pointer + length pairs into the reader's own page
  * cache, so it is NOT NUL-terminated. The pointer stays valid until the next
@@ -48,7 +49,11 @@ extern "C" {
 
 #define READER_COLS            26                       /* display columns per body line */
 #define READER_LINES_PER_PAGE  5                        /* body lines per page */
-#define READER_MAX_FILE_BYTES  (256 * 1024)             /* hard input limit */
+/* Input cap. The book is streamed, so this costs disk time, not RAM. */
+#define READER_MAX_FILE_BYTES  (1024 * 1024)            /* hard input limit */
+/* Index cap: 8 bytes per page, so 8192 pages is a 64 KiB page index. A book
+ * that needs more pages than this is rejected instead of eating the heap. */
+#define READER_MAX_PAGES       8192
 
 /* Byte cap for one wrapped display line: 26 ASCII columns plus the UTF-8
  * sequences that take no column width. */
@@ -101,7 +106,8 @@ typedef struct reader {
 /* Open the first .txt (by file name) found in dir and paginate it.
  * dir must be a VFS path such as "/sdcard" or "/sdcard/books".
  * On ESP_ERR_NOT_FOUND no .txt exists (or dir cannot be opened).
- * On ESP_ERR_INVALID_SIZE the book is larger than READER_MAX_FILE_BYTES.
+ * On ESP_ERR_INVALID_SIZE the book is larger than READER_MAX_FILE_BYTES or
+ * needs more than READER_MAX_PAGES pages.
  * On any error r is left closed and safe to reader_close() again. */
 esp_err_t reader_open_dir(reader_t *r, const char *dir);
 

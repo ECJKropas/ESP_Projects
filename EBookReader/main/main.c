@@ -1,4 +1,6 @@
-﻿#include "freertos/FreeRTOS.h"
+﻿#include <stdio.h>
+
+#include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -105,8 +107,12 @@ void app_main(void)
                 continue;
             }
             if (err == ESP_ERR_INVALID_SIZE) {
-                ESP_LOGE(TAG, "book exceeds the %d byte limit", (int)READER_MAX_FILE_BYTES);
-                status_then_wait("TOO BIG", "limit 256 KiB", SLOW_RETRY_INTERVAL_MS);
+                /* Derive the hint from the macro so it can never drift. */
+                static char limit_hint[24];
+                snprintf(limit_hint, sizeof(limit_hint), "limit %d KiB",
+                         (int)(READER_MAX_FILE_BYTES / 1024));
+                ESP_LOGE(TAG, "book rejected: %s", limit_hint);
+                status_then_wait("TOO BIG", limit_hint, SLOW_RETRY_INTERVAL_MS);
                 continue;
             }
             if (err != ESP_OK) {

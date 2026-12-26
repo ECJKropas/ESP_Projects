@@ -451,9 +451,15 @@ static esp_err_t paginate(reader_t *r)
     reader_page_block_t *tail = NULL;
     int open_page = -1;
     bool too_big = false;
+    bool too_many_pages = false;
     reader_unit_t u;
 
     while (iter_next(&it, &u)) {
+        /* Stop on the first page that would not fit the capped index. */
+        if (r->page_count >= READER_MAX_PAGES) {
+            too_many_pages = true;
+            break;
+        }
         if (u.off + u.len > READER_MAX_FILE_BYTES ||
             src_pos(&it.src) > READER_MAX_FILE_BYTES) {
             too_big = true;
@@ -488,6 +494,11 @@ static esp_err_t paginate(reader_t *r)
     if (too_big) {
         ESP_LOGE(TAG, "%s exceeds the %d byte limit", r->path,
                  (int)READER_MAX_FILE_BYTES);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (too_many_pages) {
+        ESP_LOGE(TAG, "%s needs more than %d pages, index cap reached", r->path,
+                 (int)READER_MAX_PAGES);
         return ESP_ERR_INVALID_SIZE;
     }
     return ESP_OK;
