@@ -1,0 +1,125 @@
+I (29) boot: ESP-IDF v6.1.1 2nd stage bootloader
+I (29) boot: compile time Dec 19 2026 12:43:40
+I (29) boot: chip revision: v1.1
+I (30) boot.esp32: SPI Speed      : 40MHz
+I (34) boot.esp32: SPI Mode       : DIO
+I (37) boot.esp32: SPI Flash Size : 2MB
+I (41) boot: Partition Table:
+I (44) boot: ## Label            Usage          Type ST Offset   Length
+I (50) boot:  0 nvs              WiFi data        01 02 00009000 00006000
+I (57) boot:  1 phy_init         RF data          01 01 0000f000 00001000
+I (63) boot:  2 factory          factory app      00 00 00010000 00100000
+I (70) esp_image: segment 0: paddr=00010020 vaddr=3f400020 size=0f16ch ( 61804) map
+I (99) esp_image: segment 1: paddr=0001f194 vaddr=3ffb0000 size=00e84h (  3716) load
+I (101) esp_image: segment 2: paddr=00020020 vaddr=400d0020 size=1e93ch (125244) map
+I (148) esp_image: segment 3: paddr=0003e964 vaddr=3ffb0e84 size=01f00h (  7936) load
+I (151) esp_image: segment 4: paddr=0004086c vaddr=40080000 size=0da70h ( 55920) load
+I (175) esp_image: segment 5: paddr=0004e2e4 vaddr=50000000 size=00028h (    40) load
+I (182) boot: Loaded app from partition at offset 0x10000
+I (188) cpu_start: Multicore app
+I (196) cpu_start: GPIO 3 and 1 are used as console UART I/O pins
+I (197) cpu_start: Pro cpu start user code
+I (197) cpu_start: cpu freq: 160000000 Hz
+I (198) app_init: Application information:
+I (202) app_init: Project name:     EBookReader
+I (206) app_init: App version:      2b48722-dirty
+I (211) app_init: Compile time:     Dec 19 2026 12:44:49
+I (216) app_init: ELF file SHA256:  5a3bdfc7e...
+I (220) app_init: ESP-IDF:          v6.1.1
+I (224) efuse_init: Min chip rev:     v0.0
+I (228) efuse_init: Max chip rev:     v3.99 
+I (232) efuse_init: Chip rev:         v1.1
+I (236) heap_init: Initializing. RAM available for dynamic allocation:
+I (242) heap_init: At 3FFAE6E0 len 00001920 (6 KiB): DRAM
+I (247) heap_init: At 3FFB3910 len 0002C6F0 (177 KiB): DRAM
+I (252) heap_init: At 3FFE0440 len 00003AE0 (14 KiB): D/IRAM
+I (258) heap_init: At 3FFE4350 len 0001BCB0 (111 KiB): D/IRAM
+I (263) heap_init: At 4008DA70 len 00012590 (73 KiB): IRAM
+I (270) spi_flash: detected chip: generic
+I (272) spi_flash: flash io: dio
+W (275) spi_flash: Detected size(4096k) larger than the size in the binary image header(2048k). Using the size in the binary image header.
+I (289) main_task: Started on CPU0
+I (289) main_task: Calling app_main()
+I (289) SD_APP: MicroSD bring-up test (branch sd-test, no e-paper code)
+I (299) SD_TEST: Starting: CS=GPIO5 SCK=GPIO18, probing MOSI/MISO both ways
+I (309) SD_TEST: [probe] pin.toml mapping (MOSI=GPIO19, MISO=GPIO23)
+I (309) SD_TEST: [probe]   CS=GPIO5 readback=1, MISO=GPIO19 idle=1, MOSI=GPIO23
+I (319) SD_TEST: [probe]   CMD0 -> R1=0x01
+I (319) SD_TEST: [probe]   verdict: R1=0x01 (idle) - card is alive on this mapping
+I (329) SD_TEST: [init]  --- pass at 50 kHz (half period 10 us) ---
+I (339) SD_TEST: [init]  CMD0  -> R1=0x01
+I (339) SD_TEST: [init]  CMD8  -> R1=0x01, echo=00 00 01 AA (SD v2)
+I (349) SD_TEST: [init]  round 0: CMD55=0x01 CMD41=0x01
+I (379) SD_TEST: [init]  round 1: CMD55=0xFF CMD41=0xFF
+I (409) SD_TEST: [init]  round 2: CMD55=0xFF CMD41=0xFF
+I (469) SD_TEST: [init]  round 4: CMD55=0xFF CMD41=0xFF
+W (559) SD_TEST: [init]  round 7: silent, CMD0 wake -> R1=0x01
+W (569) SD_TEST: [init]  round 7: card came back, CMD8 -> R1=0x01
+I (579) SD_TEST: [init]  round 8: CMD55=0x01 CMD41=0x01
+W (789) SD_TEST: [init]  round 15: silent, CMD0 wake -> R1=0x01
+W (799) SD_TEST: [init]  round 15: card came back, CMD8 -> R1=0x01
+I (809) SD_TEST: [init]  round 16: CMD55=0x01 CMD41=0x01
+W (1019) SD_TEST: [init]  round 23: silent, CMD0 wake -> R1=0x01
+W (1029) SD_TEST: [init]  round 23: card came back, CMD8 -> R1=0x01
+W (1249) SD_TEST: [init]  round 31: silent, CMD0 wake -> R1=0x01
+W (1259) SD_TEST: [init]  round 31: card came back, CMD8 -> R1=0x01
+I (1269) SD_TEST: [init]  round 32: CMD55=0x01 CMD41=0x01
+W (1479) SD_TEST: [init]  round 39: silent, CMD0 wake -> R1=0x01
+W (1489) SD_TEST: [init]  round 39: card came back, CMD8 -> R1=0x01
+W (1709) SD_TEST: [init]  round 47: silent, CMD0 wake -> R1=0x01
+W (1719) SD_TEST: [init]  round 47: card came back, CMD8 -> R1=0x01
+W (1939) SD_TEST: [init]  round 55: silent, CMD0 wake -> R1=0x01
+W (1949) SD_TEST: [init]  round 55: card came back, CMD8 -> R1=0x01
+W (2169) SD_TEST: [init]  round 63: silent, CMD0 wake -> R1=0x01
+W (2179) SD_TEST: [init]  round 63: card came back, CMD8 -> R1=0x01
+W (2399) SD_TEST: [init]  round 71: silent, CMD0 wake -> R1=0x01
+W (2409) SD_TEST: [init]  round 71: card came back, CMD8 -> R1=0x01
+W (2629) SD_TEST: [init]  round 79: silent, CMD0 wake -> R1=0x01
+W (2639) SD_TEST: [init]  round 79: card came back, CMD8 -> R1=0x01
+W (2859) SD_TEST: [init]  round 87: silent, CMD0 wake -> R1=0x01
+W (2869) SD_TEST: [init]  round 87: card came back, CMD8 -> R1=0x01
+W (3089) SD_TEST: [init]  round 95: silent, CMD0 wake -> R1=0x01
+W (3099) SD_TEST: [init]  round 95: card came back, CMD8 -> R1=0x01
+I (3199) SD_TEST: [init]  round 99: CMD55=0xFF CMD41=0xFF
+W (3209) SD_TEST: [init]  CMD0 wake sent 12 time(s); card answered 12 time(s)
+I (3209) SD_TEST: [init]  liveness: CMD0 after ACMD41(arg=0x40000000) -> R1=0x01
+--- 0x40000000: _WindowOverflow4 in ROM
+I (3209) SD_TEST: [init]  ACMD41(HCS=1) -> last CMD55=0xFF CMD41=0xFF after 100 round
+W (3429) SD_TEST: [init]  round 7: silent, CMD0 wake -> R1=0x01
+W (3659) SD_TEST: [init]  round 15: silent, CMD0 wake -> R1=0x01
+W (3889) SD_TEST: [init]  round 23: silent, CMD0 wake -> R1=0x01
+W (4119) SD_TEST: [init]  round 31: silent, CMD0 wake -> R1=0x01
+W (4349) SD_TEST: [init]  round 39: silent, CMD0 wake -> R1=0x01
+W (4579) SD_TEST: [init]  round 47: silent, CMD0 wake -> R1=0x01
+W (4809) SD_TEST: [init]  round 55: silent, CMD0 wake -> R1=0x01
+W (5039) SD_TEST: [init]  round 63: silent, CMD0 wake -> R1=0x01
+W (5269) SD_TEST: [init]  round 71: silent, CMD0 wake -> R1=0x01
+W (5499) SD_TEST: [init]  round 79: silent, CMD0 wake -> R1=0x01
+W (5729) SD_TEST: [init]  round 87: silent, CMD0 wake -> R1=0x01
+W (5959) SD_TEST: [init]  round 95: silent, CMD0 wake -> R1=0x01
+W (6079) SD_TEST: [init]  CMD0 wake sent 12 time(s); card answered 12 time(s)
+I (6079) SD_TEST: [init]  liveness: CMD0 after ACMD41(arg=0x00000000) -> R1=0x01
+I (6079) SD_TEST: [init]  ACMD41(HCS=0) -> last CMD55=0xFF CMD41=0xFF after 100 round
+W (6089) SD_TEST: [init]  pass 1 failed (CMD0=0x01 CMD8=0x01 live CMD0=0x01), retrying at 20 kHz
+I (6139) SD_TEST: [init]  --- pass at 20 kHz (half period 25 us) ---
+I (6139) SD_TEST: [init]  CMD0  -> R1=0x01
+I (6149) SD_TEST: [init]  CMD8  -> R1=0x01, echo=00 00 01 AA (SD v2)
+I (6159) SD_TEST: [init]  round 0: CMD55=0x01 CMD41=0x00
+I (6159) SD_TEST: [init]  ACMD41(HCS=1) -> last CMD55=0x01 CMD41=0x00 after 1 round
+W (6159) SD_TEST: [init]  card only came up at 20 kHz - signal integrity is marginal
+W (6169) SD_TEST: [init]  verdict: card reached READY, but only at 20 kHz - margin is thin
+W (6179) SD_TEST: [init]  tighten the wiring (short leads, shared GND, 10k pull-up on MISO)
+W (6179) SD_TEST: [init]  before trusting it at 20 kHz for the mount below
+I (6189) SD_TEST: Mounting at /sdcard: CS=GPIO5 SCK=GPIO18 MOSI=GPIO23 MISO=GPIO19, SPI3 @ 20 kHz
+I (6279) sdspi_transaction: cmd=5, R1 response: command not supported
+E (6289) sdmmc_common: sdmmc_init_ocr: send_op_cond (1) returned 0x107
+HINT: Please reboot the board and then try again
+E (6289) vfs_fat_sdmmc: sdmmc_card_init failed (0x107).
+HINT: Please verify if there is an SD card inserted into the SD slot. Then, try rebooting the board.
+W (6289) gpio: conflict found for GPIO[5]
+E (6289) vfs_fat_sdmmc: esp_vfs_fat_sdspi_sdcard_init failed (0x107).
+E (6299) SD_TEST: Card init failed (ESP_ERR_TIMEOUT) although bit-bang reached READY: the fault is in the SPI/SDSPI layer, not on the wire.
+E (6309) SD_TEST: SD self test FAILED: ESP_ERR_TIMEOUT [MOSI=23 MISO=19 | ready:1rd at20k]
+I (6319) SD_APP: Summary: bus_ok=1 card_ready=1 mounted=0 write_read=0 files=-1 capacity=0 MiB
+I (6329) SD_APP: Summary: mapping=[MOSI=23 MISO=19] init=[ready:1rd at20k] err=ESP_ERR_TIMEOUT
+I (6329) main_task: Returned from app_main()

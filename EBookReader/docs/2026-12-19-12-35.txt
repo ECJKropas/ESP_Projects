@@ -1,0 +1,83 @@
+I (288) main_task: Started on CPU0
+I (288) main_task: Calling app_main()
+I (288) SD_APP: MicroSD bring-up test (branch sd-test, no e-paper code)
+I (298) SD_TEST: Starting: CS=GPIO5 SCK=GPIO18, probing MOSI/MISO both ways
+I (308) SD_TEST: [probe] pin.toml mapping (MOSI=GPIO19, MISO=GPIO23)
+I (308) SD_TEST: [probe]   CS=GPIO5 readback=1, MISO=GPIO19 idle=1, MOSI=GPIO23
+I (318) SD_TEST: [probe]   CMD0 -> R1=0x01
+I (318) SD_TEST: [probe]   verdict: R1=0x01 (idle) - card is alive on this mapping
+I (328) SD_TEST: [init]  --- pass at 50 kHz (half period 10 us) ---
+I (338) SD_TEST: [init]  CMD0  -> R1=0x01
+I (338) SD_TEST: [init]  CMD8  -> R1=0x01, echo=00 00 01 AA (SD v2)
+I (348) SD_TEST: [init]  round 0: CMD55=0x01 CMD41=0x01
+I (378) SD_TEST: [init]  round 1: CMD55=0xFF CMD41=0xFF
+I (408) SD_TEST: [init]  round 2: CMD55=0xFF CMD41=0xFF
+I (468) SD_TEST: [init]  round 4: CMD55=0xFF CMD41=0xFF
+W (558) SD_TEST: [init]  round 7: silent, CMD0 wake -> R1=0x01
+W (568) SD_TEST: [init]  round 7: card came back, CMD8 -> R1=0x01
+I (578) SD_TEST: [init]  round 8: CMD55=0x01 CMD41=0x01
+W (788) SD_TEST: [init]  round 15: silent, CMD0 wake -> R1=0x01
+W (798) SD_TEST: [init]  round 15: card came back, CMD8 -> R1=0x01
+I (808) SD_TEST: [init]  round 16: CMD55=0x01 CMD41=0x01
+W (1018) SD_TEST: [init]  round 23: silent, CMD0 wake -> R1=0x01
+W (1028) SD_TEST: [init]  round 23: card came back, CMD8 -> R1=0x01
+W (1248) SD_TEST: [init]  round 31: silent, CMD0 wake -> R1=0x01
+W (1258) SD_TEST: [init]  round 31: card came back, CMD8 -> R1=0x01
+I (1268) SD_TEST: [init]  round 32: CMD55=0x01 CMD41=0x01
+W (1478) SD_TEST: [init]  round 39: silent, CMD0 wake -> R1=0x01
+W (1488) SD_TEST: [init]  round 39: card came back, CMD8 -> R1=0x01
+W (1708) SD_TEST: [init]  round 47: silent, CMD0 wake -> R1=0x01
+W (1718) SD_TEST: [init]  round 47: card came back, CMD8 -> R1=0x01
+W (1938) SD_TEST: [init]  round 55: silent, CMD0 wake -> R1=0x01
+W (1948) SD_TEST: [init]  round 55: card came back, CMD8 -> R1=0x01
+W (2168) SD_TEST: [init]  round 63: silent, CMD0 wake -> R1=0x01
+W (2178) SD_TEST: [init]  round 63: card came back, CMD8 -> R1=0x01
+W (2398) SD_TEST: [init]  round 71: silent, CMD0 wake -> R1=0x01
+W (2408) SD_TEST: [init]  round 71: card came back, CMD8 -> R1=0x01
+W (2628) SD_TEST: [init]  round 79: silent, CMD0 wake -> R1=0x01
+W (2638) SD_TEST: [init]  round 79: card came back, CMD8 -> R1=0x01
+W (2858) SD_TEST: [init]  round 87: silent, CMD0 wake -> R1=0x01
+W (2868) SD_TEST: [init]  round 87: card came back, CMD8 -> R1=0x01
+W (3088) SD_TEST: [init]  round 95: silent, CMD0 wake -> R1=0x01
+W (3098) SD_TEST: [init]  round 95: card came back, CMD8 -> R1=0x01
+I (3198) SD_TEST: [init]  round 99: CMD55=0xFF CMD41=0xFF
+W (3208) SD_TEST: [init]  CMD0 wake sent 12 time(s); card answered 12 time(s)
+I (3208) SD_TEST: [init]  liveness: CMD0 after ACMD41(arg=0x40000000) -> R1=0x01
+--- 0x40000000: _WindowOverflow4 in ROM
+I (3208) SD_TEST: [init]  ACMD41(HCS=1) -> last CMD55=0xFF CMD41=0xFF after 100 round
+W (3428) SD_TEST: [init]  round 7: silent, CMD0 wake -> R1=0x01
+W (3658) SD_TEST: [init]  round 15: silent, CMD0 wake -> R1=0x01
+W (3888) SD_TEST: [init]  round 23: silent, CMD0 wake -> R1=0x01
+W (4118) SD_TEST: [init]  round 31: silent, CMD0 wake -> R1=0x01
+W (4348) SD_TEST: [init]  round 39: silent, CMD0 wake -> R1=0x01
+W (4578) SD_TEST: [init]  round 47: silent, CMD0 wake -> R1=0x01
+W (4808) SD_TEST: [init]  round 55: silent, CMD0 wake -> R1=0x01
+W (5038) SD_TEST: [init]  round 63: silent, CMD0 wake -> R1=0x01
+W (5268) SD_TEST: [init]  round 71: silent, CMD0 wake -> R1=0x01
+W (5498) SD_TEST: [init]  round 79: silent, CMD0 wake -> R1=0x01
+W (5728) SD_TEST: [init]  round 87: silent, CMD0 wake -> R1=0x01
+W (5958) SD_TEST: [init]  round 95: silent, CMD0 wake -> R1=0x01
+W (6078) SD_TEST: [init]  CMD0 wake sent 12 time(s); card answered 12 time(s)
+I (6078) SD_TEST: [init]  liveness: CMD0 after ACMD41(arg=0x00000000) -> R1=0x01
+I (6078) SD_TEST: [init]  ACMD41(HCS=0) -> last CMD55=0xFF CMD41=0xFF after 100 round
+W (6088) SD_TEST: [init]  pass 1 failed (CMD0=0x01 CMD8=0x01 live CMD0=0x01), retrying at 20 kHz
+I (6138) SD_TEST: [init]  --- pass at 20 kHz (half period 25 us) ---
+I (6138) SD_TEST: [init]  CMD0  -> R1=0x01
+I (6148) SD_TEST: [init]  CMD8  -> R1=0x01, echo=00 00 01 AA (SD v2)
+I (6158) SD_TEST: [init]  round 0: CMD55=0x01 CMD41=0x00
+I (6158) SD_TEST: [init]  ACMD41(HCS=1) -> last CMD55=0x01 CMD41=0x00 after 1 round
+W (6158) SD_TEST: [init]  card only came up at 20 kHz - signal integrity is marginal
+W (6168) SD_TEST: [init]  verdict: card reached READY, but only at 20 kHz - margin is thin
+W (6178) SD_TEST: [init]  tighten the wiring (short leads, shared GND, 10k pull-up on MISO)
+W (6178) SD_TEST: [init]  before trusting it at 100 kHz for the mount below
+I (6188) SD_TEST: Mounting at /sdcard: CS=GPIO5 SCK=GPIO18 MOSI=GPIO23 MISO=GPIO19, SPI3 @ 100 kHz
+I (6278) sdspi_transaction: cmd=5, R1 response: command not supported
+E (6288) sdmmc_common: sdmmc_init_ocr: send_op_cond (1) returned 0x107
+E (6288) vfs_fat_sdmmc: sdmmc_card_init failed (0x107).
+W (6288) gpio: conflict found for GPIO[5]
+E (6288) vfs_fat_sdmmc: esp_vfs_fat_sdspi_sdcard_init failed (0x107).
+E (6298) SD_TEST: Card init failed (ESP_ERR_TIMEOUT) although bit-bang reached READY: the fault is in the SPI/SDSPI layer, not on the wire.
+E (6308) SD_TEST: SD self test FAILED: ESP_ERR_TIMEOUT [MOSI=23 MISO=19 | ready:1rd at20k]
+I (6318) SD_APP: Summary: bus_ok=1 card_ready=1 mounted=0 write_read=0 files=-1 capacity=0 MiB
+I (6328) SD_APP: Summary: mapping=[MOSI=23 MISO=19] init=[ready:1rd at20k] err=ESP_ERR_TIMEOUT
+I (6328) main_task: Returned from app_main()
