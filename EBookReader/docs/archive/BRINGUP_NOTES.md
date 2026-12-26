@@ -1,5 +1,7 @@
 # Bring-up 排障记录（根因归档）
 
+> **历史归档，不再随代码更新。** 本文只记录"当时为什么"；当前做法见 [../ARCHITECTURE.md](../ARCHITECTURE.md)、[../MODULES.md](../MODULES.md)、[../DEVELOPMENT.md](../DEVELOPMENT.md)，引脚见 [../pin.toml](../pin.toml)。
+
 记录两个模块从"点不亮"到"稳定工作"的根因结论，避免后续重复走弯路。
 
 ---
@@ -39,12 +41,9 @@ write/read: /sdcard/sd_test.txt PASSED
 SD summary: bus_ok=1 card_ready=1 mounted=1 write_read=1 err=ESP_OK
 ```
 
-### 回归检查清单（换板/换卡时按序确认）
+### 回归检查清单
 
-1. 卡座 VCC 是否 5V/VIN（不是 3.3V）
-2. `SPI_DMA_CH_AUTO` 是否仍在
-3. SCK/CS 是否落在输出可用 GPIO（不是 34–39）
-4. 若 `bus_ok=0`，先查线序与焊接；若 `bus_ok=1` 但 `card_ready=0`，先查供电
+已迁至 [../DEVELOPMENT.md](../DEVELOPMENT.md)，此处不再保留副本。
 
 ---
 

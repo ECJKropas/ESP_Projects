@@ -1,41 +1,34 @@
 # EBookReader 文档索引
 
-本目录是 EBookReader（ESP32 墨水屏阅读器）正式开发的文档入口。所有文档以**当前 master 分支代码**为准，历史结论见 `BRANCHES.md` 与 `BRINGUP_NOTES.md`。
+EBookReader 是 ESP32 墨水屏阅读器工程。本目录是唯一文档入口，内容以 **master 分支代码**为准。
 
-## 目录
+## 文档清单
 
-| 文档 | 内容 | 面向 |
+| 文档 | 管什么 | 面向 |
 |---|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 仓库结构、组件划分、总线资源分配、启动流程 | 全部开发者 |
-| [MODULES.md](MODULES.md) | 每个模块的公开 API 与调用示例（墨水屏、SD 卡、字库） | 应用层开发 |
-| [BOARD_WIRING.md](BOARD_WIRING.md) | 引脚定义（以 `pin.toml` 为权威）、供电要求、GPIO 禁区 | 硬件/驱动联调 |
-| [BRINGUP_NOTES.md](BRINGUP_NOTES.md) | 墨水屏与 SD 卡的点亮/排障根因记录 | 排障、回归验证 |
-| [BRANCHES.md](BRANCHES.md) | 各分支做了什么、合并进 master 的方式与结论 | 追溯历史 |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | 构建、烧录、串口、环境配置、常见坑 | 新环境搭建 |
-| [pin.toml](pin.toml) | 硬件引脚清单（**唯一权威来源**，改硬件前先改这里） | 硬件/代码同步 |
-| [2026-12-19-*.txt](.) | SD 卡 bring-up 的原始串口日志，排障证据 | 排障参考 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 仓库结构、组件划分、总线与硬件约束、启动流程、线程模型 | 全部开发者 |
+| [MODULES.md](MODULES.md) | 模块公开 API 与调用示例（墨水屏、SD 卡、字库） | 应用层开发 |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | 环境、构建、烧录、常见问题、调试手段、硬件回归清单 | 新环境搭建、排障 |
+| [pin.toml](pin.toml) | 引脚清单 | 硬件/代码同步 |
+| [archive/BRINGUP_NOTES.md](archive/BRINGUP_NOTES.md) | 排障历史：根因与结论（冻结，只追加结论） | 追溯/回归 |
+| [archive/BRANCHES.md](archive/BRANCHES.md) | 分支合并历史（冻结，不再维护） | 追溯历史 |
+| `2026-12-19-*.txt` | SD 卡 bring-up 原始串口日志（历史证据） | 排障参考 |
 
-## 快速开始
+## 单一事实源
 
-```bash
-cd EBookReader
-idf.py set-target esp32
-idf.py build
-idf.py -p <PORT> flash monitor
-```
+维护文档前先看这张表：同一事实只在一个地方写，其他地方链接过去。
 
-上电后串口会依次出现：
+| 事实 | 唯一来源 |
+|---|---|
+| 引脚、接线 | [`pin.toml`](pin.toml) |
+| 模块 API、调用示例 | [MODULES.md](MODULES.md) |
+| 仓库结构、组件分层、总线、启动流程、线程模型、硬件约束 | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 环境、构建、烧录、FAQ、常见坑 | [DEVELOPMENT.md](DEVELOPMENT.md) |
+| 排障历史根因 | [archive/BRINGUP_NOTES.md](archive/BRINGUP_NOTES.md)，只读 |
+| 分支合并历史 | [archive/BRANCHES.md](archive/BRANCHES.md)，只读 |
 
-1. `SD_TEST` 标签的 MicroSD 自检日志（总线探测 → bit-bang 上电 → SDSPI 挂载 → 读写校验 → 卸载）
-2. `EPD_TEST` 标签的墨水屏日志（初始化 → 绘制演示文本 → 全刷，之后每 30 s 一次）
-3. 汇总行 `SD summary: bus_ok=... card_ready=... mounted=... write_read=... err=...`
+原则：**活跃文档只写"当前怎么做"，历史文档只写"当时为什么"；任何具体引脚、命令、状态表只出现一次，其他地方用链接。**
 
-## 现状速览
+## 现状
 
-| 模块 | 状态 | 说明 |
-|---|---|---|
-| 墨水屏 WF0213T1PCZ04 / IL0376F | 可用 | 104×212 单色，SPI2，全刷约 9 s，软件画布 + ASCII 字库 |
-| MicroSD（SDSPI） | 可用 | SPI3，需卡座 5V/VIN 供电，DMA 必须开启 |
-| 字库 `font.h` | 可用 | 8×17 ASCII 0x20–0x7E，单/双倍缩放 |
-| SparkFun SSD168x C++ 方案 | 已归档 | 见 `../experiments/epaper_sparkfun/`，不参与默认构建 |
-| 阅读器业务逻辑（文件浏览、翻页、排版） | 未开始 | 后续开发主线 |
+墨水屏（WF0213T1PCZ04 / IL0376F）与 MicroSD（SDSPI）均已可用并在 `app_main` 中跑通自检；阅读器业务逻辑（文件浏览、翻页、排版）尚未开始。构建与烧录见 [DEVELOPMENT.md](DEVELOPMENT.md)。

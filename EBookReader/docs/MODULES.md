@@ -85,8 +85,9 @@ ESP_ERROR_CHECK(epd_flush());                              // 一次全刷 ~9 s
 ### 1.7 引脚覆盖
 
 引脚宏在 `epd_il0376f.h` 内以 `#ifndef` 定义，可用编译期 `-DEPD_PIN_SCK=...` 覆盖：
-`EPD_PIN_SCK`(14) `EPD_PIN_SDA`(13) `EPD_PIN_RST`(26) `EPD_PIN_DC`(25) `EPD_PIN_CS1`(33) `EPD_PIN_BUSY`(32)。
-`docs/pin.toml` 的 `[EInkDriverBoard]` 是权威值，改线必须先改它。
+`EPD_PIN_SCK` / `EPD_PIN_SDA` / `EPD_PIN_RST` / `EPD_PIN_DC` / `EPD_PIN_CS1` / `EPD_PIN_BUSY`。
+
+**引脚宏可覆盖，权威值见 [`pin.toml`](pin.toml)**，改线必须先改 `pin.toml` 再同步代码宏。
 驱动保留 `EPD_PIN_BUSY < 34` 守卫：BUSY 若改到 GPIO34–39（仅输入、无内部上拉），会自动关闭内部上拉。
 
 ---
@@ -117,7 +118,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out);   /* out 可为 NULL */
 
 | 宏 | 当前值 | 含义 |
 |---|---|---|
-| `SD_PIN_CS / SCK / MOSI / MISO` | 5 / 18 / 23 / 19 | 与 `pin.toml` 一致的 VSPI 映射 |
+| `SD_PIN_CS / SCK / MOSI / MISO` | 见 [`pin.toml`](pin.toml) | VSPI 映射，权威值在 `pin.toml` 的 `[MicroSDReader]`，不要在代码里另抄一份 |
 | `SD_SPI_HOST` | `SPI3_HOST` | 避开面板占用的 SPI2 |
 | `SD_MOUNT_POINT` | `/sdcard` | VFS 挂载点 |
 | `SD_MAX_FREQ_KHZ` | 50 | 挂载后时钟上限；SDSPI 识别阶段固定 400 kHz，低于 400 的设置有被忽略的可能，保留 50 kHz 更保守 |
@@ -127,10 +128,10 @@ esp_err_t sd_card_selftest(sd_card_report_t *out);   /* out 可为 NULL */
 
 ### 2.3 两条硬性前提（踩过坑，不要改回去）
 
-1. **卡座供电必须是 5V/VIN**。AMS1117 稳压卡座在 3.3V 输入下电流不足，卡会在 ACMD41 阶段掉线（`0x01` → `0xFF`）。
+1. **卡座供电必须是 5V/VIN**。AMS1117 稳压卡座在 3.3V 输入下电流不足，卡会在 ACMD41 阶段掉线（`0x01` → `0xFF`）。供电与 GPIO 禁区见 [ARCHITECTURE.md](ARCHITECTURE.md#硬件约束)。
 2. **SPI 必须启用 DMA**：`spi_bus_initialize(..., SPI_DMA_CH_AUTO)`。若用 `SPI_DMA_DISABLED`，`max_transfer_sz` 被锁在 `SOC_SPI_MAXIMUM_BUFFER_SIZE`（ESP32 = 64 字节），CMD17 读 512 字节扇区的 514 字节事务会被 `esp_err_to_name` 报 `ESP_ERR_INVALID_ARG (0x102)`。
 
-详见 [BRINGUP_NOTES.md](BRINGUP_NOTES.md)。
+详见 [archive/BRINGUP_NOTES.md](archive/BRINGUP_NOTES.md)。
 
 ### 2.4 典型用法
 
@@ -162,4 +163,4 @@ ESP_LOGI(TAG, "mounted=%d write_read=%d files=%d cap=%lu MiB err=%s",
 ## 4. 归档实验代码 `experiments/epaper_sparkfun`
 
 `main.cpp` 是另一条技术路线：用 `sparkfun/sparkfun_ssd168x_library`（Arduino 风格 C++ 库）驱动 SSD1680 面板，验证硬件握手（`begin()` 返回 true）。
-它**不参与默认构建**（不在 `main` 组件的 SRCS 里，`idf_component.yml` 也放在该目录内）。要试验时把两个文件拷回 `main/` 并把组件改成 C++ 源，或单独建组件。相关结论见 [BRANCHES.md](BRANCHES.md)。
+它**不参与默认构建**（不在 `main` 组件的 SRCS 里，`idf_component.yml` 也放在该目录内）。要试验时把两个文件拷回 `main/` 并把组件改成 C++ 源，或单独建组件。相关结论见 [archive/BRANCHES.md](archive/BRANCHES.md)。

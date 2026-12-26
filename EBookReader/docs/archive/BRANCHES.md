@@ -1,5 +1,7 @@
 # 分支历史与合并记录
 
+> **历史归档，不再随代码更新。** 本文只记录"当时为什么"；当前做法见 [../ARCHITECTURE.md](../ARCHITECTURE.md)、[../MODULES.md](../MODULES.md)、[../DEVELOPMENT.md](../DEVELOPMENT.md)，引脚见 [../pin.toml](../pin.toml)。
+
 本文件说明仓库里出现过的每条分支做了什么、最终如何进入 master。
 
 ## 一、当前分支状态（整合完成后）
@@ -67,8 +69,4 @@ MicroSD bring-up 的完整实验链，从"卡完全不响应"到"通过"。
 
 ## 四、后续开发建议
 
-1. **统一在 master 上开发**，用短生命周期的特性分支（`feat/reader-ui`、`feat/fatfs-storage`、`feat/book-parser`），合并后即删。
-2. 远端清理：`origin/sd-test`、`origin/epaper-check` 已并入 master，可 `git push origin --delete` 移除，避免再被误 fetch 回来混淆。
-3. `integrate_all` 临时分支可删。
-4. 提交规范：`feat|fix|docs|test|chore(scope): 描述`，不要再用 `？`、`10` 这类信息量零的提交信息。
-5. 下一步业务切入点：把 `sd_card_selftest()` 里的"挂载 + 目录列举"改造成常驻存储层（保留 `sdmmc_card_t*` 不卸载），再接"文件 → 文本流 → 分页 → 画布渲染"的阅读链路。
+已迁至 [../DEVELOPMENT.md](../DEVELOPMENT.md)，此处不再保留副本。
