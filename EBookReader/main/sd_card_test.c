@@ -57,6 +57,7 @@ static const char *TAG = "SD_TEST";
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
 #define SD_RUN_BB_DIAGNOSTIC 0  /* let native SDSPI own the bus from power-up */
 #define SD_NATIVE_ONLY 1        /* use the mapping verified by the prior probe */
+#define SD_RAW_SPI_DIAGNOSTIC 1 /* inspect the hardware SPI response directly */
 
 typedef enum {
     SD_PROBE_OK = 0,      /* valid R1 0x01 received */
@@ -157,6 +158,76 @@ static void bb_pins_release(void)
     gpio_reset_pin(SD_PIN_MISO);
     vTaskDelay(pdMS_TO_TICKS(2));
 }
+
+#if SD_RAW_SPI_DIAGNOSTIC
+static void raw_spi_cmd0_probe(spi_host_device_t host_id)
+{
+    spi_device_handle_t dev = NULL;
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = 50000,
+        .mode = 0,
+        .spics_io_num = GPIO_NUM_NC,
+        .queue_size = 1,
+    };
+    esp_err_t ret = spi_bus_add_device(host_id, &dev_cfg, &dev);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "[raw] spi_bus_add_device failed: %s", esp_err_to_name(ret));
+        return;
+    }
+
+    gpio_config_t cs_cfg = {
+        .pin_bit_mask = 1ULL << SD_PIN_CS,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cs_cfg);
+    gpio_set_level(SD_PIN_CS, 1);
+
+    uint8_t clocks[10];
+    memset(clocks, 0xff, sizeof(clocks));
+    spi_transaction_t clock_t = {
+        .length = sizeof(clocks) * 8,
+        .tx_buffer = clocks,
+        .rx_buffer = clocks,
+    };
+    ret = spi_device_polling_transmit(dev, &clock_t);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "[raw] power-up clocks failed: %s", esp_err_to_name(ret));
+        goto done;
+    }
+
+    /* The verified bit-bang path leaves CS high for a short settling window
+     * after the power-up clocks.  Some cards otherwise sample the first
+     * hardware-SPI command with a bad CRC (R1=0x09). */
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    uint8_t frame[22];
+    memset(frame, 0xff, sizeof(frame));
+    frame[0] = 0x40; /* CMD0 */
+    frame[5] = 0x95;
+    gpio_set_level(SD_PIN_CS, 0);
+    spi_transaction_t cmd_t = {
+        .length = sizeof(frame) * 8,
+        .tx_buffer = frame,
+        .rx_buffer = frame,
+    };
+    ret = spi_device_polling_transmit(dev, &cmd_t);
+    gpio_set_level(SD_PIN_CS, 1);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "[raw] CMD0 rx: %02X %02X %02X %02X %02X %02X | %02X %02X %02X %02X %02X %02X",
+                 frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+                 frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]);
+    } else {
+        ESP_LOGE(TAG, "[raw] CMD0 transfer failed: %s", esp_err_to_name(ret));
+    }
+
+done:
+    gpio_reset_pin(SD_PIN_CS);
+    spi_bus_remove_device(dev);
+}
+#endif
 
 /* One command, one CS cycle. Returns the R1 byte, or 0xFF when the card did
  * not answer within 16 bytes (the spec allows an 8-byte worst case, 16 gives
@@ -678,6 +749,10 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         goto finish;
     }
     bus_up = true;
+
+#if SD_RAW_SPI_DIAGNOSTIC
+    raw_spi_cmd0_probe(SD_SPI_HOST);
+#endif
 
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_cfg.host_id = SD_SPI_HOST;
