@@ -379,7 +379,7 @@ static void raw_spi_full_init(spi_host_device_t host_id)
     uint8_t last41 = 0xff;
     for (int round = 0; round < 100; ++round) {
         last55 = raw_spi_cmd(dev, 55, 0, 0x65, NULL, 0);
-        last41 = raw_spi_cmd(dev, 41, 0x40000000, 0x77, NULL, 0);
+        last41 = raw_spi_cmd(dev, 41, 0, 0xE5, NULL, 0);
         if (round < 3 || (round % 10) == 0 || last41 == 0x00) {
             ESP_LOGI(TAG, "[raw] full init round %d: CMD55=0x%02X CMD41=0x%02X",
                      round, last55, last41);
