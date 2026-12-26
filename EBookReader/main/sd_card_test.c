@@ -635,7 +635,7 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
      * until it is done, so a stubborn 0x01 means "not finished", not "wrong". */
     int tries = 0;
     uint8_t live = 0xFF;
-    uint8_t last = acmd41_round(0x40000000u, &tries, &res->cmd55_last,
+    uint8_t last = acmd41_round(0x40FF8000u, &tries, &res->cmd55_last,
                                 &res->acmd41_first, &live, true);
     res->acmd41_last = last;
     res->tries = tries;
@@ -690,7 +690,7 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
         if (r8r == 0x01) {
             int tries3 = 0;
             uint8_t l55 = 0xFF, lfirst = 0xFF, live3 = 0xFF;
-            uint8_t l3 = acmd41_round(0x40000000u, &tries3, &l55, &lfirst, &live3, true);
+            uint8_t l3 = acmd41_round(0x40FF8000u, &tries3, &l55, &lfirst, &live3, true);
             res->tries += tries3;
             res->cmd55_last = l55;
             res->acmd41_last = l3;
