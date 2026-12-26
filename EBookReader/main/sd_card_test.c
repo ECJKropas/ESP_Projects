@@ -29,6 +29,7 @@
 
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_task_wdt.h"
 #include "esp_vfs_fat.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -548,6 +549,12 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
             }
         }
         if (r41 == 0x00) break;
+
+        /* bb_transfer is deliberately CPU-timed and occupies CPU0 for several
+         * milliseconds per command.  Feed the task watchdog during the long
+         * card power-up wait so a slow card is reported as a protocol failure,
+         * not as an unrelated watchdog reset. */
+        esp_task_wdt_reset();
 
         /* v3 waited 10 ms with a dead bus between rounds. A card that is still
          * running its power-up sequence wants clock edges, so keep feeding
