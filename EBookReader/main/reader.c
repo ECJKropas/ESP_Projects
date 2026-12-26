@@ -68,6 +68,23 @@ static bool reader_txt_suffix(const char *name)
            (ext[3] == 't' || ext[3] == 'T');
 }
 
+/* ASCII case-insensitive equality of two file names. FAT hands back the name in
+ * whatever case it was created with, so "theoldmanandthesea.txt" on the card
+ * must still match the default book. */
+static bool reader_name_equals(const char *a, const char *b)
+{
+    while (*a != '\0' && *b != '\0') {
+        char ca = *a;
+        char cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
 /* Byte length of one UTF-8 sequence. Always returns >= 1 so the scanner makes
  * progress even on malformed input (a stray continuation byte is skipped). */
 static size_t utf8_span(const char *p, size_t avail)
@@ -598,7 +615,9 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
     }
 
     /* Keep the smallest file name seen so far; stat() rejects directories and
-     * stale entries before a name is accepted. */
+     * stale entries before a name is accepted. A name that matches
+     * READER_DEFAULT_BOOK wins over that ordering and is kept separately. */
+    char *want_path = NULL;
     char *best_path = NULL;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
@@ -608,6 +627,7 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
         size_t need = strlen(dir) + 1 + strlen(ent->d_name) + 1;
         char *cand = malloc(need);
         if (cand == NULL) {
+            free(want_path);
             free(best_path);
             closedir(d);
             return ESP_ERR_NO_MEM;
@@ -617,6 +637,12 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
         struct stat st;
         if (stat(cand, &st) != 0 || !S_ISREG(st.st_mode)) {
             free(cand);
+            continue;
+        }
+
+        if (reader_name_equals(ent->d_name, READER_DEFAULT_BOOK)) {
+            if (want_path == NULL) want_path = cand;      /* first match wins */
+            else free(cand);
             continue;
         }
 
@@ -636,6 +662,15 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
         }
     }
     closedir(d);
+
+    if (want_path != NULL) {
+        free(best_path);
+        best_path = want_path;
+        ESP_LOGI(TAG, "default book %s found", READER_DEFAULT_BOOK);
+    } else if (best_path != NULL) {
+        ESP_LOGW(TAG, "%s not found, using the first .txt instead",
+                 READER_DEFAULT_BOOK);
+    }
 
     if (best_path == NULL) {
         ESP_LOGW(TAG, "no .txt file in %s", dir);

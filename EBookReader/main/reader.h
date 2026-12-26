@@ -10,7 +10,9 @@
  * timing (~9 s per full refresh).
  *
  * Layout contract (fixed, matches the product spec):
- *   - the first *.txt in the directory, ordered by file name, is opened;
+ *   - READER_DEFAULT_BOOK is opened when the directory holds it (file name
+ *     compared case-insensitively); otherwise the first *.txt in the directory,
+ *     ordered by file name, is the fallback;
  *   - hard input limit 1 MiB, and at most READER_MAX_PAGES pages (no 32 KiB
  *     truncation);
  *   - '\r' is dropped, blank lines and separator lines ("---", "===", "***",
@@ -49,6 +51,10 @@ extern "C" {
 
 #define READER_COLS            26                       /* display columns per body line */
 #define READER_LINES_PER_PAGE  5                        /* body lines per page */
+/* Book the reader looks for first. Only 0x20..0x7E is rendered, so the default
+ * book is deliberately ASCII: a CJK text would show up as empty lines. A card
+ * without this file still boots on the first *.txt next to it. */
+#define READER_DEFAULT_BOOK    "TheOldManAndTheSea.txt"
 /* Input cap. The book is streamed, so this costs disk time, not RAM. */
 #define READER_MAX_FILE_BYTES  (1024 * 1024)            /* hard input limit */
 /* Index cap: 8 bytes per page, so 8192 pages is a 64 KiB page index. A book
