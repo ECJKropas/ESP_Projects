@@ -165,7 +165,7 @@ static void raw_spi_cmd0_probe(spi_host_device_t host_id)
     spi_device_handle_t dev = NULL;
     spi_device_interface_config_t dev_cfg = {
         .clock_speed_hz = 50000,
-        .mode = 0,
+        .mode = 1,
         .spics_io_num = GPIO_NUM_NC,
         .queue_size = 1,
     };
