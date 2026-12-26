@@ -570,6 +570,22 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
     return last;
 }
 
+static uint8_t cmd1_round(int *tries)
+{
+    uint8_t last = 0xFF;
+    *tries = 0;
+    for (int i = 0; i < 100; ++i) {
+        last = bb_cmd(1, 0, 0xFF);
+        *tries = i + 1;
+        if (i < 3 || (i % 20) == 0 || last == 0x00) {
+            ESP_LOGI(TAG, "[init]  CMD1 round %d: R1=0x%02X", i, last);
+        }
+        if (last == 0x00) break;
+        vTaskDelay(pdMS_TO_TICKS(ACMD41_POLL_MS));
+    }
+    return last;
+}
+
 #if SD_RUN_BB_DIAGNOSTIC
 static void bb_full_init(int mosi, int miso, sd_init_t *res)
 {
@@ -649,6 +665,11 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
         bb_pins_release();
         return;
     }
+
+    int cmd1_tries = 0;
+    uint8_t cmd1 = cmd1_round(&cmd1_tries);
+    ESP_LOGI(TAG, "[init]  CMD1 probe -> R1=0x%02X after %d rounds (diagnostic only)",
+             cmd1, cmd1_tries);
 
     /* Still not ready. Restart the whole sequence: a card that glitched during
      * power-up only recovers on a fresh CMD0, and a second full cycle also
