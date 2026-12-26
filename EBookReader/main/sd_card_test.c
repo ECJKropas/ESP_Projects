@@ -289,6 +289,98 @@ static void raw_spi_find_cmd0_crc(spi_host_device_t host_id)
     gpio_reset_pin(SD_PIN_CS);
     spi_bus_remove_device(dev);
 }
+
+static uint8_t raw_spi_cmd(spi_device_handle_t dev, uint8_t cmd, uint32_t arg,
+                           uint8_t crc, uint8_t *extra, size_t extra_len)
+{
+    uint8_t tx[32];
+    uint8_t rx[32];
+    size_t length = 6 + 16 + extra_len;
+    if (length > sizeof(tx)) return 0xff;
+    memset(tx, 0xff, sizeof(tx));
+    memset(rx, 0, sizeof(rx));
+    tx[0] = (uint8_t)(0x40 | cmd);
+    tx[1] = (uint8_t)(arg >> 24);
+    tx[2] = (uint8_t)(arg >> 16);
+    tx[3] = (uint8_t)(arg >> 8);
+    tx[4] = (uint8_t)arg;
+    tx[5] = crc;
+    gpio_set_level(SD_PIN_CS, 0);
+    spi_transaction_t t = {
+        .length = length * 8,
+        .tx_buffer = tx,
+        .rx_buffer = rx,
+    };
+    esp_err_t ret = spi_device_polling_transmit(dev, &t);
+    gpio_set_level(SD_PIN_CS, 1);
+    if (ret != ESP_OK) return 0xff;
+
+    int response_index = -1;
+    for (int i = 6; i < 22; ++i) {
+        if ((rx[i] & 0x80) == 0) {
+            response_index = i;
+            break;
+        }
+    }
+    if (response_index >= 0 && extra != NULL && extra_len > 0) {
+        for (size_t i = 0; i < extra_len; ++i) {
+            int source = response_index + 1 + (int)i;
+            extra[i] = source < (int)length ? rx[source] : 0xff;
+        }
+    }
+    return response_index >= 0 ? rx[response_index] : 0xff;
+}
+
+static void raw_spi_full_init(spi_host_device_t host_id)
+{
+    spi_device_handle_t dev = NULL;
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = 50000,
+        .mode = 0,
+        .spics_io_num = GPIO_NUM_NC,
+        .queue_size = 1,
+    };
+    esp_err_t ret = spi_bus_add_device(host_id, &dev_cfg, &dev);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "[raw] full init: spi_bus_add_device failed: %s", esp_err_to_name(ret));
+        return;
+    }
+
+    uint8_t clocks[10];
+    memset(clocks, 0xff, sizeof(clocks));
+    gpio_set_level(SD_PIN_CS, 1);
+    spi_transaction_t clock_t = {
+        .length = sizeof(clocks) * 8,
+        .tx_buffer = clocks,
+        .rx_buffer = clocks,
+    };
+    spi_device_polling_transmit(dev, &clock_t);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    uint8_t r7[4] = {0};
+    uint8_t r0 = raw_spi_cmd(dev, 0, 0, 0x95, NULL, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    uint8_t r0_retry = raw_spi_cmd(dev, 0, 0, 0x95, NULL, 0);
+    uint8_t r8 = raw_spi_cmd(dev, 8, 0x1AA, 0x87, r7, sizeof(r7));
+    ESP_LOGI(TAG, "[raw] full init: CMD0=0x%02X retry=0x%02X CMD8=0x%02X echo=%02X %02X %02X %02X",
+             r0, r0_retry, r8, r7[0], r7[1], r7[2], r7[3]);
+
+    uint8_t last55 = 0xff;
+    uint8_t last41 = 0xff;
+    for (int round = 0; round < 100; ++round) {
+        last55 = raw_spi_cmd(dev, 55, 0, 0x65, NULL, 0);
+        last41 = raw_spi_cmd(dev, 41, 0x40000000, 0x77, NULL, 0);
+        if (round < 3 || (round % 10) == 0 || last41 == 0x00) {
+            ESP_LOGI(TAG, "[raw] full init round %d: CMD55=0x%02X CMD41=0x%02X",
+                     round, last55, last41);
+        }
+        if (last41 == 0x00) break;
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    ESP_LOGI(TAG, "[raw] full init result: CMD55=0x%02X CMD41=0x%02X", last55, last41);
+    gpio_reset_pin(SD_PIN_CS);
+    spi_bus_remove_device(dev);
+}
 #endif
 
 /* One command, one CS cycle. Returns the R1 byte, or 0xFF when the card did
@@ -851,7 +943,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "[bus] enabled internal pull-ups on CS/SCK/MOSI/MISO");
 
 #if SD_RAW_SPI_DIAGNOSTIC
-    raw_spi_find_cmd0_crc(SD_SPI_HOST);
+    raw_spi_full_init(SD_SPI_HOST);
 #endif
 
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
