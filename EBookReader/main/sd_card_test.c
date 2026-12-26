@@ -669,10 +669,10 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
     };
-    /* On ESP32, SDSPI_DEFAULT_DMA is tied to the SPI2 default host.  This
-     * project uses the VSPI signal group (SPI3), so let IDF choose a DMA
-     * channel compatible with the selected host. */
-    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    /* SD identification consists of short command/response transfers.  Keep
+     * this bring-up path on the CPU-driven SPI transaction path so a DMA
+     * channel assignment cannot affect command framing on ESP32 VSPI. */
+    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_DISABLED);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(ret));
         goto finish;
