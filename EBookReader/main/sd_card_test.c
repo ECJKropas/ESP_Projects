@@ -1011,10 +1011,12 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     gpio_set_level(mosi, 1);
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    /* SD identification consists of short command/response transfers.  Keep
-     * this bring-up path on the CPU-driven SPI transaction path so a DMA
-     * channel assignment cannot affect command framing on ESP32 VSPI. */
-    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_DISABLED);
+    /* Enable DMA: with SPI_DMA_DISABLED the bus max_transfer_sz is capped at
+     * SOC_SPI_MAXIMUM_BUFFER_SIZE (64 bytes on ESP32), so CMD17/CMD24 reading
+     * or writing a 512-byte sector fails with ESP_ERR_INVALID_ARG (0x102) in
+     * spi_device_transmit.  DMA is only relevant to data blocks, not to the
+     * short identification commands. */
+    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(ret));
         goto finish;
