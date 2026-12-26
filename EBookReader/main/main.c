@@ -55,9 +55,10 @@ void app_main(void)
      * boot. Result goes to the log; the panel loop below is unchanged. */
     sd_card_report_t sd = {0};
     sd_card_selftest(&sd);
-    ESP_LOGI(TAG, "SD summary: mounted=%d write_read=%d files=%d capacity=%llu MiB err=%s",
-             (int)sd.mounted, (int)sd.write_read_ok, sd.file_count,
-             (unsigned long long)sd.capacity_mb, esp_err_to_name(sd.err));
+    ESP_LOGI(TAG, "SD summary: bus_ok=%d card_ready=%d mounted=%d write_read=%d files=%d capacity=%llu MiB err=%s",
+             (int)sd.bus_ok, (int)sd.card_ready, (int)sd.mounted, (int)sd.write_read_ok,
+             sd.file_count, (unsigned long long)sd.capacity_mb, esp_err_to_name(sd.err));
+    ESP_LOGI(TAG, "SD detail: mapping=[%s] init=[%s]", sd.bus_note, sd.init_note);
 
     ESP_ERROR_CHECK(epd_init());
     vTaskDelay(pdMS_TO_TICKS(500));
