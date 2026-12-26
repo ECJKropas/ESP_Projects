@@ -203,22 +203,24 @@ static void raw_spi_cmd0_probe(spi_host_device_t host_id)
      * hardware-SPI command with a bad CRC (R1=0x09). */
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    uint8_t frame[22];
-    memset(frame, 0xff, sizeof(frame));
-    frame[0] = 0x40; /* CMD0 */
-    frame[5] = 0x95;
+    uint8_t tx_frame[22];
+    uint8_t rx_frame[22];
+    memset(tx_frame, 0xff, sizeof(tx_frame));
+    memset(rx_frame, 0, sizeof(rx_frame));
+    tx_frame[0] = 0x40; /* CMD0 */
+    tx_frame[5] = 0x95;
     gpio_set_level(SD_PIN_CS, 0);
     spi_transaction_t cmd_t = {
-        .length = sizeof(frame) * 8,
-        .tx_buffer = frame,
-        .rx_buffer = frame,
+        .length = sizeof(tx_frame) * 8,
+        .tx_buffer = tx_frame,
+        .rx_buffer = rx_frame,
     };
     ret = spi_device_polling_transmit(dev, &cmd_t);
     gpio_set_level(SD_PIN_CS, 1);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "[raw] CMD0 rx: %02X %02X %02X %02X %02X %02X | %02X %02X %02X %02X %02X %02X",
-                 frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
-                 frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]);
+                 rx_frame[0], rx_frame[1], rx_frame[2], rx_frame[3], rx_frame[4], rx_frame[5],
+                 rx_frame[6], rx_frame[7], rx_frame[8], rx_frame[9], rx_frame[10], rx_frame[11]);
     } else {
         ESP_LOGE(TAG, "[raw] CMD0 transfer failed: %s", esp_err_to_name(ret));
     }
