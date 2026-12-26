@@ -750,6 +750,15 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     }
     bus_up = true;
 
+    /* The working bit-bang path explicitly biases every SD signal high while
+     * idle.  Keep that electrical invariant when handing the same pins to the
+     * hardware SPI matrix; the SDSPI driver itself only configures CS. */
+    gpio_pullup_en(SD_PIN_CS);
+    gpio_pullup_en(SD_PIN_SCK);
+    gpio_pullup_en(mosi);
+    gpio_pullup_en(miso);
+    ESP_LOGI(TAG, "[bus] enabled internal pull-ups on CS/SCK/MOSI/MISO");
+
 #if SD_RAW_SPI_DIAGNOSTIC
     raw_spi_cmd0_probe(SD_SPI_HOST);
 #endif
