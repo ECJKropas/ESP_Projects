@@ -230,6 +230,64 @@ done:
     gpio_reset_pin(SD_PIN_CS);
     spi_bus_remove_device(dev);
 }
+
+static void raw_spi_find_cmd0_crc(spi_host_device_t host_id)
+{
+    spi_device_handle_t dev = NULL;
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = 50000,
+        .mode = 0,
+        .spics_io_num = GPIO_NUM_NC,
+        .queue_size = 1,
+    };
+    esp_err_t ret = spi_bus_add_device(host_id, &dev_cfg, &dev);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "[raw] CRC search: spi_bus_add_device failed: %s", esp_err_to_name(ret));
+        return;
+    }
+
+    gpio_set_level(SD_PIN_CS, 1);
+    uint8_t clocks[10];
+    memset(clocks, 0xff, sizeof(clocks));
+    spi_transaction_t clock_t = {
+        .length = sizeof(clocks) * 8,
+        .tx_buffer = clocks,
+        .rx_buffer = clocks,
+    };
+    spi_device_polling_transmit(dev, &clock_t);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    uint8_t tx[22];
+    uint8_t rx[22];
+    bool found = false;
+    for (int crc = 0; crc < 256; ++crc) {
+        memset(tx, 0xff, sizeof(tx));
+        memset(rx, 0, sizeof(rx));
+        tx[0] = 0x40;
+        tx[5] = (uint8_t)crc;
+        gpio_set_level(SD_PIN_CS, 0);
+        spi_transaction_t t = {
+            .length = sizeof(tx) * 8,
+            .tx_buffer = tx,
+            .rx_buffer = rx,
+        };
+        ret = spi_device_polling_transmit(dev, &t);
+        gpio_set_level(SD_PIN_CS, 1);
+        if (ret != ESP_OK) continue;
+        for (int i = 6; i < (int)sizeof(rx); ++i) {
+            if ((rx[i] & 0x80) == 0) {
+                ESP_LOGI(TAG, "[raw] CRC search: tx_crc=0x%02X -> R1=0x%02X at rx[%d]",
+                         crc, rx[i], i);
+                found = (rx[i] == 0x01);
+                break;
+            }
+        }
+        if (found) break;
+    }
+    if (!found) ESP_LOGE(TAG, "[raw] CRC search: no CMD0 CRC produced R1=0x01");
+    gpio_reset_pin(SD_PIN_CS);
+    spi_bus_remove_device(dev);
+}
 #endif
 
 /* One command, one CS cycle. Returns the R1 byte, or 0xFF when the card did
@@ -763,9 +821,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "[bus] enabled internal pull-ups on CS/SCK/MOSI/MISO");
 
 #if SD_RAW_SPI_DIAGNOSTIC
-    for (uint8_t mode = 0; mode < 4; ++mode) {
-        raw_spi_cmd0_probe(SD_SPI_HOST, mode);
-    }
+    raw_spi_find_cmd0_crc(SD_SPI_HOST);
 #endif
 
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
