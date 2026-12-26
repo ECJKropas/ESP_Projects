@@ -1,7 +1,0 @@
--Wno-frame-address
--mlongcalls
--fno-builtin-memcpy
--fno-builtin-memset
--fno-builtin-bzero
-"-specs=/Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/specs/picolibc.specs"
--fno-rtti
