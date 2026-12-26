@@ -259,8 +259,10 @@ static void raw_spi_find_cmd0_crc(spi_host_device_t host_id)
 
     uint8_t tx[22];
     uint8_t rx[22];
+    const uint8_t candidates[] = {0x95, 0xBE, 0x95};
     bool found = false;
-    for (int crc = 0; crc < 256; ++crc) {
+    for (size_t candidate = 0; candidate < sizeof(candidates); ++candidate) {
+        int crc = candidates[candidate];
         memset(tx, 0xff, sizeof(tx));
         memset(rx, 0, sizeof(rx));
         tx[0] = 0x40;
@@ -278,13 +280,12 @@ static void raw_spi_find_cmd0_crc(spi_host_device_t host_id)
             if ((rx[i] & 0x80) == 0) {
                 ESP_LOGI(TAG, "[raw] CRC search: tx_crc=0x%02X -> R1=0x%02X at rx[%d]",
                          crc, rx[i], i);
-                found = (rx[i] == 0x01);
+                if (rx[i] == 0x01) found = true;
                 break;
             }
         }
-        if (found) break;
     }
-    if (!found) ESP_LOGE(TAG, "[raw] CRC search: no CMD0 CRC produced R1=0x01");
+    if (!found) ESP_LOGE(TAG, "[raw] CRC probe: neither 0x95 nor 0xBE produced R1=0x01");
     gpio_reset_pin(SD_PIN_CS);
     spi_bus_remove_device(dev);
 }
