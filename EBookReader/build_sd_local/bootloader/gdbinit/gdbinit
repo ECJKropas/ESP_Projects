@@ -1,0 +1,2 @@
+source /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader/gdbinit/symbols
+source /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader/gdbinit/connect

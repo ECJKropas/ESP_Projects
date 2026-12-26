@@ -1,0 +1,7 @@
+"-specs=/Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader/specs/picolibc.specs"
+-Wno-frame-address
+-mlongcalls
+-fno-builtin-memcpy
+-fno-builtin-memset
+-fno-builtin-bzero
+-fno-rtti

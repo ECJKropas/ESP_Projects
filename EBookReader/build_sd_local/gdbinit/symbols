@@ -1,0 +1,9 @@
+
+
+# Load bootloader symbols
+set confirm off
+    add-symbol-file /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader/bootloader.elf
+set confirm on
+
+# Load application symbols
+file /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/EBookReader.elf

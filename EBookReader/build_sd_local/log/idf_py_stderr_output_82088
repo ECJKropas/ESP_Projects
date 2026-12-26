@@ -1,0 +1,43 @@
+Command: cmake -G Ninja -B /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local -DPYTHON_DEPS_CHECKED=1 -DPYTHON=/Users/cjkim/.espressif/python_env/idf6.1_py3.13_env/bin/python -DESP_PLATFORM=1 -DCCACHE_ENABLE=False /Users/cjkim/github_pro/ESP_Projects/EBookReader
+CMake Error at /Users/cjkim/.espressif/v6.1/esp-idf/tools/cmake/project.cmake:717 (__project):
+  The CMAKE_C_COMPILER:
+
+    xtensa-esp32-elf-gcc
+
+  is not a full path and was not found in the PATH.
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "CC" or the CMake cache entry CMAKE_C_COMPILER to the full path to
+  the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:8 (project)
+
+
+CMake Error at /Users/cjkim/.espressif/v6.1/esp-idf/tools/cmake/project.cmake:717 (__project):
+  The CMAKE_CXX_COMPILER:
+
+    xtensa-esp32-elf-g++
+
+  is not a full path and was not found in the PATH.
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "CXX" or the CMake cache entry CMAKE_CXX_COMPILER to the full path
+  to the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:8 (project)
+
+
+CMake Error at /Users/cjkim/.espressif/v6.1/esp-idf/tools/cmake/project.cmake:717 (__project):
+  The CMAKE_ASM_COMPILER:
+
+    xtensa-esp32-elf-gcc
+
+  is not a full path and was not found in the PATH.
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "ASM" or the CMake cache entry CMAKE_ASM_COMPILER to the full path
+  to the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:8 (project)
+
+

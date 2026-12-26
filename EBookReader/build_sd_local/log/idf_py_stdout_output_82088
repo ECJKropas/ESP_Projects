@@ -1,0 +1,7 @@
+Command: cmake -G Ninja -B /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local -DPYTHON_DEPS_CHECKED=1 -DPYTHON=/Users/cjkim/.espressif/python_env/idf6.1_py3.13_env/bin/python -DESP_PLATFORM=1 -DCCACHE_ENABLE=False /Users/cjkim/github_pro/ESP_Projects/EBookReader
+-- Minimal build - OFF
+-- The C compiler identification is unknown
+-- The CXX compiler identification is unknown
+-- The ASM compiler identification is unknown
+-- Found assembler: xtensa-esp32-elf-gcc
+-- Configuring incomplete, errors occurred!

@@ -55,7 +55,7 @@ static const char *TAG = "SD_TEST";
 #define ACMD41_MAX_TRIES  600   /* 600 x 2 ms = 1.2 s of polling per attempt */
 #define ACMD41_POLL_MS    2
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
-#define SD_RUN_BB_DIAGNOSTIC 0  /* let native SDSPI own the bus from power-up */
+#define SD_RUN_BB_DIAGNOSTIC 1  /* use the verified bit-bang protocol path */
 #define SD_NATIVE_ONLY 1        /* use the mapping verified by the prior probe */
 #define SD_RAW_SPI_DIAGNOSTIC 1 /* inspect the hardware SPI response directly */
 
@@ -696,6 +696,53 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
 
     bb_pins_release();
 }
+
+static bool bb_read_sector(int mosi, int miso, uint32_t sector, uint8_t data[512])
+{
+    bb_pins_acquire(mosi, miso);
+
+    uint8_t frame[6] = {0x51, (uint8_t)(sector >> 24), (uint8_t)(sector >> 16),
+                        (uint8_t)(sector >> 8), (uint8_t)sector, 0x01};
+    gpio_set_level(SD_PIN_CS, 0);
+    for (size_t i = 0; i < sizeof(frame); ++i) bb_transfer(frame[i]);
+
+    uint8_t r1 = 0xff;
+    for (int i = 0; i < 16; ++i) {
+        uint8_t response = bb_transfer(0xff);
+        if ((response & 0x80) == 0) {
+            r1 = response;
+            break;
+        }
+    }
+    if (r1 != 0x00) {
+        gpio_set_level(SD_PIN_CS, 1);
+        bb_transfer(0xff);
+        bb_pins_release();
+        ESP_LOGE(TAG, "[bb] CMD17 sector=%lu returned R1=0x%02X", (unsigned long)sector, r1);
+        return false;
+    }
+
+    uint8_t token = 0xff;
+    for (int i = 0; i < 1000; ++i) {
+        token = bb_transfer(0xff);
+        if (token != 0xff) break;
+    }
+    if (token != 0xfe) {
+        gpio_set_level(SD_PIN_CS, 1);
+        bb_transfer(0xff);
+        bb_pins_release();
+        ESP_LOGE(TAG, "[bb] CMD17 sector=%lu data token=0x%02X", (unsigned long)sector, token);
+        return false;
+    }
+
+    for (size_t i = 0; i < 512; ++i) data[i] = bb_transfer(0xff);
+    bb_transfer(0xff); /* data CRC16, ignored while CRC is disabled */
+    bb_transfer(0xff);
+    gpio_set_level(SD_PIN_CS, 1);
+    bb_transfer(0xff);
+    bb_pins_release();
+    return true;
+}
 #endif
 
 static void log_advice(const sd_probe_t *a, const sd_probe_t *b, const sd_init_t *init)
@@ -869,6 +916,14 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
                  init.restart_ok ? " after restart" : "");
         ESP_LOGI(TAG, "[init]  verdict: card reached READY over bit-bang, wire and supply are fine%s",
                  init.restart_ok ? " (only after a full restart: marginal supply or timing)" : "");
+#if SD_RUN_BB_DIAGNOSTIC
+        uint8_t sector_zero[512];
+        if (bb_read_sector(mosi, miso, 0, sector_zero)) {
+            ESP_LOGI(TAG, "[bb] CMD17 sector 0 OK: %02X %02X %02X %02X %02X %02X %02X %02X",
+                     sector_zero[0], sector_zero[1], sector_zero[2], sector_zero[3],
+                     sector_zero[4], sector_zero[5], sector_zero[6], sector_zero[7]);
+        }
+#endif
     } else if (init.live_cmd0 == 0xFF) {
         snprintf(report.init_note, sizeof(report.init_note), "dead: CMD0 also 0xFF");
         ESP_LOGE(TAG, "[init]  verdict: card stopped answering - CMD0 after the ACMD41 loop read 0xFF too");

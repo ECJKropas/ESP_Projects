@@ -19,7 +19,7 @@
       "inheritDefault": "hidden"
     }
   },
-  "idf.currentSetup": "C:\\esp\\v6.1.1\\esp-idf",
+  "idf.currentSetup": "/Users/cjkim/.espressif/v6.1/esp-idf",
   "idf.flashType": "UART",
-  "idf.port": "COM3"
+  "idf.port": "/dev/tty.usbserial-10"
 }

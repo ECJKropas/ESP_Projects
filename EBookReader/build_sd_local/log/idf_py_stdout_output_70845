@@ -1,0 +1,25 @@
+Command: ninja all
+[1/9] Performing build step for 'bootloader'
+[1/1] cd /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader && /Users/cjkim/.espressif/python_env/idf6.1_py3.13_env/bin/python /Users/cjkim/.espressif/v6.1/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 bootloader 0x1000 /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/bootloader/bootloader.bin
+Bootloader binary size 0x6640 bytes. 0x9c0 bytes (9%) free.
+[2/9] No install step for 'bootloader'
+[3/9] Completed 'bootloader'
+[4/9] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/sd_card_test.c.obj
+/Users/cjkim/github_pro/ESP_Projects/EBookReader/main/sd_card_test.c:290:16: warning: 'acmd41_round' defined but not used [-Wunused-function]
+  290 | static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
+      |                ^~~~~~~~~~~~
+/Users/cjkim/github_pro/ESP_Projects/EBookReader/main/sd_card_test.c:198:16: warning: 'bb_cmd_with_r7' defined but not used [-Wunused-function]
+  198 | static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7[4])
+      |                ^~~~~~~~~~~~~~
+[5/9] Linking C static library esp-idf/main/libmain.a
+[6/9] Generating esp-idf/esp_system/ld/sections.ld
+Skipping linker script generation, section names unchanged
+[7/9] Linking CXX executable EBookReader.elf
+[8/9] Generating binary image from built executable
+esptool v5.7.0
+Creating ESP32 image...
+Merged 3 ELF sections.
+Successfully created ESP32 image.
+Generated /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/EBookReader.bin
+[9/9] cd /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local && /Users/cjkim/.espressif/python_env/idf6.1_py3.13_env/bin/python /Users/cjkim/.espressif/v6.1/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 partition --type app /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/partition_table/partition-table.bin /Users/cjkim/github_pro/ESP_Projects/EBookReader/build_sd_local/EBookReader.bin
+EBookReader.bin binary size 0x3d5f0 bytes. Smallest app partition is 0x100000 bytes. 0xc2a10 bytes (76%) free.
