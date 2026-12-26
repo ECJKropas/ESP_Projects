@@ -230,65 +230,65 @@ static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7
     return r1;
 }
 
-static void one_probe(int mosi, int miso, const char *name, sd_probe_t *res)
-{
-    memset(res, 0, sizeof(*res));
-    res->name = name;
-    res->mosi = mosi;
-    res->miso = miso;
-    res->state = SD_PROBE_NO_DRIVE;
+// static void one_probe(int mosi, int miso, const char *name, sd_probe_t *res)
+// {
+//     memset(res, 0, sizeof(*res));
+//     res->name = name;
+//     res->mosi = mosi;
+//     res->miso = miso;
+//     res->state = SD_PROBE_NO_DRIVE;
+//
+//     bb_pins_acquire(mosi, miso);
+//
+//     res->cs_ok = (gpio_get_level(SD_PIN_CS) == 1);
+//     res->miso_idle = gpio_get_level(miso);
+//
+//     /* CS high, >= 74 clocks: this is what actually puts the card into native
+//      * SPI mode. Sending them with CS low is a very common mistake. */
+//     bb_clock_bytes(10);
+//
+//     res->first = bb_cmd(0, 0, 0x95);
+//
+//     if (res->first == 0xFF) {
+//         res->state = SD_PROBE_NO_DRIVE;
+//     } else if (res->first == 0x01) {
+//         res->state = SD_PROBE_OK;
+//     } else if (res->first == 0x00) {
+//         res->state = SD_PROBE_HELD_LOW;
+//     } else {
+//         res->state = SD_PROBE_ODD_R1;
+//     }
+//
+//     bb_pins_release();
+// }
 
-    bb_pins_acquire(mosi, miso);
-
-    res->cs_ok = (gpio_get_level(SD_PIN_CS) == 1);
-    res->miso_idle = gpio_get_level(miso);
-
-    /* CS high, >= 74 clocks: this is what actually puts the card into native
-     * SPI mode. Sending them with CS low is a very common mistake. */
-    bb_clock_bytes(10);
-
-    res->first = bb_cmd(0, 0, 0x95);
-
-    if (res->first == 0xFF) {
-        res->state = SD_PROBE_NO_DRIVE;
-    } else if (res->first == 0x01) {
-        res->state = SD_PROBE_OK;
-    } else if (res->first == 0x00) {
-        res->state = SD_PROBE_HELD_LOW;
-    } else {
-        res->state = SD_PROBE_ODD_R1;
-    }
-
-    bb_pins_release();
-}
-
-static void log_probe(const sd_probe_t *r)
-{
-    ESP_LOGI(TAG, "[probe] %s", r->name);
-    ESP_LOGI(TAG, "[probe]   CS=GPIO%d readback=%d, MISO=GPIO%d idle=%d, MOSI=GPIO%d",
-             SD_PIN_CS, r->cs_ok ? 1 : 0, r->miso, r->miso_idle, r->mosi);
-    if (!r->cs_ok) {
-        ESP_LOGW(TAG, "[probe]   CS read back 0 while driven high: GPIO%d is held low by something else",
-                 SD_PIN_CS);
-    }
-    ESP_LOGI(TAG, "[probe]   CMD0 -> R1=0x%02X", r->first);
-
-    switch (r->state) {
-    case SD_PROBE_OK:
-        ESP_LOGI(TAG, "[probe]   verdict: R1=0x01 (idle) - card is alive on this mapping");
-        break;
-    case SD_PROBE_NO_DRIVE:
-        ESP_LOGW(TAG, "[probe]   verdict: MISO stayed 0xFF - no card is driving the line");
-        break;
-    case SD_PROBE_HELD_LOW:
-        ESP_LOGW(TAG, "[probe]   verdict: MISO read 0x00 - the line is being pulled/held low");
-        break;
-    case SD_PROBE_ODD_R1:
-        ESP_LOGW(TAG, "[probe]   verdict: got 0x%02X instead of R1=0x01 - bus alive, answer wrong",
-                 r->first);
-        break;
-    }
-}
+// static void log_probe(const sd_probe_t *r)
+// {
+//     ESP_LOGI(TAG, "[probe] %s", r->name);
+//     ESP_LOGI(TAG, "[probe]   CS=GPIO%d readback=%d, MISO=GPIO%d idle=%d, MOSI=GPIO%d",
+//              SD_PIN_CS, r->cs_ok ? 1 : 0, r->miso, r->miso_idle, r->mosi);
+//     if (!r->cs_ok) {
+//         ESP_LOGW(TAG, "[probe]   CS read back 0 while driven high: GPIO%d is held low by something else",
+//                  SD_PIN_CS);
+//     }
+//     ESP_LOGI(TAG, "[probe]   CMD0 -> R1=0x%02X", r->first);
+//
+//     switch (r->state) {
+//     case SD_PROBE_OK:
+//         ESP_LOGI(TAG, "[probe]   verdict: R1=0x01 (idle) - card is alive on this mapping");
+//         break;
+//     case SD_PROBE_NO_DRIVE:
+//         ESP_LOGW(TAG, "[probe]   verdict: MISO stayed 0xFF - no card is driving the line");
+//         break;
+//     case SD_PROBE_HELD_LOW:
+//         ESP_LOGW(TAG, "[probe]   verdict: MISO read 0x00 - the line is being pulled/held low");
+//         break;
+//     case SD_PROBE_ODD_R1:
+//         ESP_LOGW(TAG, "[probe]   verdict: got 0x%02X instead of R1=0x01 - bus alive, answer wrong",
+//                  r->first);
+//         break;
+//     }
+// }
 
 /* Run ACMD41 until the card reports ready, or until the timeout. Returns the
  * last R1 and, through cmd55_last, whether the card was still listening. */
@@ -540,32 +540,32 @@ static bool bb_read_sector(int mosi, int miso, uint32_t sector, uint8_t data[512
 }
 #endif
 
-static void log_advice(const sd_probe_t *a, const sd_probe_t *b, const sd_init_t *init)
-{
-    if (a->state == SD_PROBE_NO_DRIVE && b->state == SD_PROBE_NO_DRIVE) {
-        ESP_LOGE(TAG, "[diag] Both pin mappings left MISO at 0xFF: the card never answered.");
-        ESP_LOGE(TAG, "[diag] Check the module supply (5V if it carries an AMS1117), GND,");
-        ESP_LOGE(TAG, "[diag] CS on GPIO%d, SCK on GPIO%d, and that the card is seated.",
-                 SD_PIN_CS, SD_PIN_SCK);
-        return;
-    }
-
-    if (init->live_cmd0 == 0xFF) {
-        ESP_LOGE(TAG, "[diag] CMD0 and CMD8 were answered, then the card stopped responding.");
-        ESP_LOGE(TAG, "[diag] A CMD0 sent after the ACMD41 loop also read 0xFF, and a full");
-        ESP_LOGE(TAG, "[diag] 74-clock + CMD0 restart did not bring it back: the card resets");
-        ESP_LOGE(TAG, "[diag] itself, most likely browning out on the current peak at power-up.");
-        ESP_LOGE(TAG, "[diag] First: confirm module VCC. AMS1117 boards need 5V in, not 3V3.");
-        ESP_LOGE(TAG, "[diag] Second: add 10uF + 100nF right at the card's VCC/GND.");
-        return;
-    }
-
-    ESP_LOGE(TAG, "[diag] The card answers CMD0 even after %d ACMD41 rounds, so it is alive;",
-             init->tries);
-    ESP_LOGE(TAG, "[diag] it just never finishes power-up. Suspects: supply sag under load,");
-    ESP_LOGE(TAG, "[diag] a card that wants a slower clock than 50 kHz, or a card that needs");
-    ESP_LOGE(TAG, "[diag] a real power cycle (unplug/replug VCC) rather than a CMD0 restart).");
-}
+// static void log_advice(const sd_probe_t *a, const sd_probe_t *b, const sd_init_t *init)
+// {
+//     if (a->state == SD_PROBE_NO_DRIVE && b->state == SD_PROBE_NO_DRIVE) {
+//         ESP_LOGE(TAG, "[diag] Both pin mappings left MISO at 0xFF: the card never answered.");
+//         ESP_LOGE(TAG, "[diag] Check the module supply (5V if it carries an AMS1117), GND,");
+//         ESP_LOGE(TAG, "[diag] CS on GPIO%d, SCK on GPIO%d, and that the card is seated.",
+//                  SD_PIN_CS, SD_PIN_SCK);
+//         return;
+//     }
+//
+//     if (init->live_cmd0 == 0xFF) {
+//         ESP_LOGE(TAG, "[diag] CMD0 and CMD8 were answered, then the card stopped responding.");
+//         ESP_LOGE(TAG, "[diag] A CMD0 sent after the ACMD41 loop also read 0xFF, and a full");
+//         ESP_LOGE(TAG, "[diag] 74-clock + CMD0 restart did not bring it back: the card resets");
+//         ESP_LOGE(TAG, "[diag] itself, most likely browning out on the current peak at power-up.");
+//         ESP_LOGE(TAG, "[diag] First: confirm module VCC. AMS1117 boards need 5V in, not 3V3.");
+//         ESP_LOGE(TAG, "[diag] Second: add 10uF + 100nF right at the card's VCC/GND.");
+//         return;
+//     }
+//
+//     ESP_LOGE(TAG, "[diag] The card answers CMD0 even after %d ACMD41 rounds, so it is alive;",
+//              init->tries);
+//     ESP_LOGE(TAG, "[diag] it just never finishes power-up. Suspects: supply sag under load,");
+//     ESP_LOGE(TAG, "[diag] a card that wants a slower clock than 50 kHz, or a card that needs");
+//     ESP_LOGE(TAG, "[diag] a real power cycle (unplug/replug VCC) rather than a CMD0 restart).");
+// }
 
 static int list_root_dir(void)
 {
