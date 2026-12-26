@@ -74,7 +74,7 @@ void app_main(void)
     ESP_ERROR_CHECK(epd_init());
     vTaskDelay(pdMS_TO_TICKS(500));
 
-    static reader_t reader;                 /* a few hundred bytes: keep it off the task stack */
+    static reader_t reader;                 /* ~1 KiB of embedded buffers: keep it off the task stack */
     int page = 0;
 
     for (;;) {

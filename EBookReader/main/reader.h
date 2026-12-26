@@ -11,7 +11,7 @@
  *
  * Layout contract (fixed, matches the product spec):
  *   - the first *.txt in the directory, ordered by file name, is opened;
- *   - the whole file is read, hard limit 256 KiB (no 32 KiB truncation);
+ *   - hard input limit 256 KiB (no 32 KiB truncation);
  *   - '\r' is dropped, blank lines and separator lines ("---", "===", "***",
  *     only - = * and at least 3 chars) are ignored;
  *   - a line whose first character is neither space nor tab, that is not a
@@ -22,8 +22,17 @@
  *   - non-ASCII bytes are skipped as whole UTF-8 sequences and take no column
  *     width, so a CJK/UTF-8 byte cannot split a line or crash the parser.
  *
- * Text is handed out as pointer + length pairs into the reader's own buffer,
- * so it is NOT NUL-terminated. Valid until reader_close().
+ * Memory contract: the book is NEVER held in RAM. reader_open_dir() streams the
+ * file once to build a page index (8 bytes per page, allocated in 64-page
+ * blocks so no single allocation grows large), and the text of a page is read
+ * back from the card on demand into a fixed 512-byte cache. A 256 KiB book
+ * therefore needs a few KiB of heap instead of 256 KiB, independent of heap
+ * fragmentation.
+ *
+ * Text is handed out as pointer + length pairs into the reader's own page
+ * cache, so it is NOT NUL-terminated. The pointer stays valid until the next
+ * page is requested from the same reader (or reader_close()). Callers that need
+ * the text after touching another page must copy it.
  */
 #pragma once
 
@@ -41,34 +50,58 @@ extern "C" {
 #define READER_LINES_PER_PAGE  5                        /* body lines per page */
 #define READER_MAX_FILE_BYTES  (256 * 1024)             /* hard input limit */
 
+/* Byte cap for one wrapped display line: 26 ASCII columns plus the UTF-8
+ * sequences that take no column width. */
+#define READER_SEG_MAX_BYTES   96
+/* One page of text, 5 wrapped lines, plus slack for a split UTF-8 sequence. */
+#define READER_TEXT_MAX        512
+/* Sliding window over one logical line. A line longer than the window is
+ * consumed in place, so no buffer as long as the line itself is ever needed.
+ * It must stay comfortably above READER_SEG_MAX_BYTES. */
+#define READER_WIN_BYTES       256
+/* Page index granularity: allocations never exceed one of these blocks. */
+#define READER_PAGES_PER_BLOCK 64
+
 typedef enum {
     READER_PAGE_TITLE = 0,
     READER_PAGE_BODY  = 1,
 } reader_page_kind_t;
 
+/* One page of the book, kept as a file offset plus a line count. The text is
+ * re-read from the card when the page is drawn. */
 typedef struct reader_page {
+    uint32_t off;                                        /* file offset of the first drawn byte */
     uint8_t kind;                                        /* reader_page_kind_t */
-    const char *title;                                   /* title page only, points into buf */
-    size_t title_len;
-    uint8_t line_count;                                  /* body page only, 0..5 */
-    const char *line_ptr[READER_LINES_PER_PAGE];         /* body lines, point into buf */
-    size_t line_len[READER_LINES_PER_PAGE];
+    uint8_t lines;                                       /* body lines, 1..READER_LINES_PER_PAGE */
 } reader_page_t;
+
+typedef struct reader_page_block {
+    struct reader_page_block *next;
+    reader_page_t page[READER_PAGES_PER_BLOCK];
+} reader_page_block_t;
 
 typedef struct reader {
     char *path;                                          /* full VFS path of the chosen book, owned */
-    char *buf;                                           /* whole file content, owned */
-    size_t buf_len;
-    reader_page_t *pages;                                /* owned page array */
+    int file_size;                                       /* bytes, -1 when stat() is unavailable */
+
+    reader_page_block_t *blocks;                         /* page index, owned */
     int page_count;
-    int page_cap;                                        /* internal allocation capacity */
     int title_pages;
     int body_pages;
+
+    int text_page;                                       /* page sitting in text[], -1 when empty */
+    uint16_t line_off[READER_LINES_PER_PAGE];            /* body line offset inside text[] */
+    uint16_t line_len[READER_LINES_PER_PAGE];
+    uint16_t title_len;
+    char text[READER_TEXT_MAX];
+
+    char line[READER_WIN_BYTES];                         /* line window, keeps the stack free */
 } reader_t;
 
 /* Open the first .txt (by file name) found in dir and paginate it.
  * dir must be a VFS path such as "/sdcard" or "/sdcard/books".
  * On ESP_ERR_NOT_FOUND no .txt exists (or dir cannot be opened).
+ * On ESP_ERR_INVALID_SIZE the book is larger than READER_MAX_FILE_BYTES.
  * On any error r is left closed and safe to reader_close() again. */
 esp_err_t reader_open_dir(reader_t *r, const char *dir);
 

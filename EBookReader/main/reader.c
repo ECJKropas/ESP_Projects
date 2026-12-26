@@ -1,5 +1,13 @@
-/* reader.c - pure paginator. No epd_* call, no panel refresh, no SPI access.
- * See reader.h for the layout contract.
+/* reader.c - streaming paginator + page renderer.
+ * No epd_* call, no panel refresh, no SPI access from the paginating side.
+ * See reader.h for the layout and the memory contract.
+ *
+ * Why streaming: the previous version read the whole book into one buffer that
+ * grew 8 KiB -> 16 KiB -> ... -> 256 KiB. On this board that growth failed with
+ * ESP_ERR_NO_MEM long before the limit (no large contiguous block), so the
+ * device stopped at "READ ERROR". Now the file is streamed once to build a page
+ * index (8 bytes per page, allocated in 64-page blocks) and the text of a page
+ * is re-read from the card into a fixed 512-byte cache when it is drawn.
  */
 #include "reader.h"
 #include "epd_il0376f.h"                /* canvas + glyph API, drawing only */
@@ -11,20 +19,21 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 
 static const char *TAG = "reader";
 
-#define READER_READ_CHUNK   (8 * 1024)   /* initial read buffer */
-
 /* ---------------------------------------------------------------- helpers */
 
+/* Blanks never take a column. '\r' counts as blank: it is zero width too, and
+ * an interior CR can end up at the tail of a line. */
 static bool reader_blank(char c)
 {
-    return c == ' ' || c == '\t';
+    return c == ' ' || c == '\t' || c == '\r';
 }
 
-/* Trim trailing spaces/tabs and return the new length. */
+/* Trim trailing blanks and return the new length. */
 static size_t reader_trim_tail(const char *s, size_t n)
 {
     while (n > 0 && reader_blank(s[n - 1])) --n;
@@ -79,187 +88,485 @@ static size_t utf8_span(const char *p, size_t avail)
     return extra + 1;
 }
 
-/* ------------------------------------------------------------ page storage */
+/* ---------------------------------------------------- byte source (the file) */
 
-static int push_page(reader_t *r, uint8_t kind)
+#define READER_IO_CHUNK 128                          /* keeps every read small */
+
+typedef struct {
+    FILE *f;
+    unsigned char io[READER_IO_CHUNK];
+    uint32_t buf_off;                                /* file offset of io[0] */
+    size_t buf_len;
+    size_t buf_idx;
+} reader_src_t;
+
+static void src_init(reader_src_t *s, FILE *f)
 {
-    if (r->page_count == r->page_cap) {
-        int next = (r->page_cap > 0) ? r->page_cap + r->page_cap / 2 + 8 : 16;
-        reader_page_t *grown = realloc(r->pages, (size_t)next * sizeof(reader_page_t));
-        if (grown == NULL) {
-            ESP_LOGE(TAG, "page array allocation failed at %d pages", r->page_count);
-            return -1;
-        }
-        r->pages = grown;
-        r->page_cap = next;
-    }
-
-    reader_page_t *page = &r->pages[r->page_count];
-    memset(page, 0, sizeof(*page));
-    page->kind = kind;
-    return r->page_count++;
+    s->f = f;
+    s->buf_off = 0;
+    s->buf_len = 0;
+    s->buf_idx = 0;
 }
 
-/* Strip leading blanks, wrap at READER_COLS columns, append to the open body
- * page, opening a new one whenever the current page already holds 5 lines. */
-static esp_err_t add_body_line(reader_t *r, int *open_page, const char *s, size_t n)
+static bool src_seek(reader_src_t *s, uint32_t off)
 {
-    size_t begin = 0;
+    if (fseek(s->f, (long)off, SEEK_SET) != 0) return false;
+    s->buf_off = off;
+    s->buf_len = 0;
+    s->buf_idx = 0;
+    return true;
+}
 
-    while (begin < n && reader_blank(s[begin])) ++begin;
-    const char *text = s + begin;
-    size_t total = reader_trim_tail(text, n - begin);
-    if (total == 0) return ESP_OK;                  /* blank after stripping */
+static uint32_t src_pos(const reader_src_t *s)
+{
+    return s->buf_off + (uint32_t)s->buf_idx;
+}
 
-    size_t pos = 0;
-    while (pos < total) {
-        int cols = 0;
-        size_t end = pos;
-
-        while (end < total && cols < READER_COLS) {
-            size_t span = utf8_span(text + end, total - end);
-            if ((unsigned char)text[end] < 0x80) ++cols;   /* non-ASCII: no width */
-            end += span;
-        }
-        if (end == pos) ++end;                      /* defensive, cannot happen */
-
-        if (*open_page < 0 || r->pages[*open_page].line_count >= READER_LINES_PER_PAGE) {
-            int idx = push_page(r, READER_PAGE_BODY);
-            if (idx < 0) return ESP_ERR_NO_MEM;
-            *open_page = idx;
-            ++r->body_pages;
-        }
-
-        reader_page_t *page = &r->pages[*open_page];
-        int slot = page->line_count;
-        page->line_ptr[slot] = text + pos;
-        page->line_len[slot] = end - pos;
-        page->line_count = (uint8_t)(slot + 1);
-        pos = end;
+static int src_getc(reader_src_t *s)
+{
+    if (s->buf_idx >= s->buf_len) {
+        size_t got = fread(s->io, 1, sizeof(s->io), s->f);
+        if (got == 0) return -1;                     /* EOF or unreadable card */
+        s->buf_off += (uint32_t)s->buf_len;
+        s->buf_len = got;
+        s->buf_idx = 0;
     }
-    return ESP_OK;
+    return (int)s->io[s->buf_idx++];
+}
+
+/* Step back over the byte src_getc() just returned; it is still in io[]. */
+static void src_ungetc(reader_src_t *s)
+{
+    if (s->buf_idx > 0) --s->buf_idx;
+}
+
+/* ---------------------------------------------------------- logical lines */
+
+/* One wrapped display line: a heading page or a body line of at most
+ * READER_COLS columns. */
+typedef struct {
+    uint8_t kind;                                    /* READER_PAGE_TITLE / BODY */
+    uint32_t off;                                    /* file offset of the first byte */
+    uint16_t len;
+} reader_unit_t;
+
+/* Sliding window over one logical line. Wrapping is decided by column count and
+ * end of line only, never by a window boundary, so paginating a page and
+ * re-reading it from an arbitrary offset produce the same wrapped lines. */
+typedef struct {
+    reader_src_t src;
+    char *win;
+    size_t cap;
+
+    size_t len;                                      /* valid bytes in win[] */
+    size_t pos;                                      /* consumed bytes in win[] */
+    uint32_t off;                                    /* file offset of win[0] */
+    bool eol;                                        /* win[] reaches the line end */
+    bool open;                                       /* current line not finished */
+    bool skip;                                       /* drop the rest of the line */
+    uint8_t kind;                                    /* READER_PAGE_TITLE / BODY */
+} reader_iter_t;
+
+static void iter_reset(reader_iter_t *it, FILE *f, char *win, size_t cap)
+{
+    src_init(&it->src, f);
+    it->win = win;
+    it->cap = cap;
+    it->len = 0;
+    it->pos = 0;
+    it->off = 0;
+    it->eol = false;
+    it->open = false;
+    it->skip = false;
+    it->kind = READER_PAGE_BODY;
+}
+
+/* Append bytes to the window, keeping the unconsumed tail, until it is full or
+ * the logical line ends. Every byte except the '\n', the CRLF pair and a final
+ * CR is kept, so a window index maps straight to a file offset. Returns false
+ * when nothing was appended. */
+static bool win_fill(reader_iter_t *it)
+{
+    if (it->eol) return false;
+
+    if (it->pos > 0) {
+        const size_t keep = it->len - it->pos;
+        memmove(it->win, it->win + it->pos, keep);
+        it->off += (uint32_t)it->pos;
+        it->len = keep;
+        it->pos = 0;
+    }
+    if (it->len >= it->cap) return false;
+
+    bool got = false;
+    while (it->len < it->cap) {
+        const int c = src_getc(&it->src);
+        if (c == -1) { it->eol = true; break; }      /* EOF closes the line */
+        got = true;
+        if (c == '\n') { it->eol = true; break; }
+        if (c == '\r') {
+            const int d = src_getc(&it->src);
+            if (d == -1) { it->eol = true; break; }  /* CR at EOF */
+            if (d == '\n') { it->eol = true; break; }/* CRLF */
+            src_ungetc(&it->src);                    /* interior CR: keep as zero width */
+            it->win[it->len++] = (char)c;
+            continue;
+        }
+        it->win[it->len++] = (char)c;
+    }
+    return got;
+}
+
+/* Move to the next logical line that carries text and classify it: a line whose
+ * first byte is not blank and is not a separator is a heading. Returns false at
+ * EOF. On return pos points at the first drawn byte of the line. */
+static bool line_open(reader_iter_t *it)
+{
+    for (;;) {
+        it->len = 0;
+        it->pos = 0;
+        it->eol = false;
+        it->kind = READER_PAGE_BODY;
+        it->off = src_pos(&it->src);                 /* previous line is fully consumed */
+
+        if (!win_fill(it)) return false;              /* EOF, nothing left at all */
+        if (it->len == 0) continue;                   /* an empty line is just '\n' */
+
+        for (;;) {                                   /* skip the leading blanks */
+            while (it->pos < it->len && reader_blank(it->win[it->pos])) ++it->pos;
+            if (it->pos < it->len) break;
+            if (it->eol) break;
+            if (!win_fill(it)) break;
+        }
+
+        if (it->pos >= it->len) continue;            /* blank line */
+        if (it->eol && reader_separator(it->win + it->pos, it->len - it->pos)) continue;
+        if (it->pos == 0) it->kind = READER_PAGE_TITLE;
+        return true;
+    }
+}
+
+/* Emit the next wrapped line of the current body line. Returns false once the
+ * body line has nothing left to draw. */
+static bool body_emit(reader_iter_t *it, reader_unit_t *u)
+{
+    for (;;) {
+        const size_t start = it->pos;
+        size_t end = start;
+        int cols = 0;
+
+        while (end < it->len && cols < READER_COLS &&
+               (end - start) < READER_SEG_MAX_BYTES) {
+            const unsigned char b = (unsigned char)it->win[end];
+            if (b < 0x80 && b != '\r') ++cols;
+            end += utf8_span(it->win + end, it->len - end);
+        }
+
+        const bool full = (cols >= READER_COLS) ||
+                          ((end - start) >= READER_SEG_MAX_BYTES);
+        const bool at_end = it->eol && (end >= it->len);
+
+        if (!full && !at_end) {
+            if (win_fill(it)) continue;              /* window refilled, re-measure */
+            if (it->eol) continue;                   /* line ended, re-measure */
+            if (end == start) return false;          /* defensive: no progress */
+            /* Window cannot grow any further: cut here rather than loop. */
+            u->kind = READER_PAGE_BODY;
+            u->off = it->off + (uint32_t)start;
+            u->len = (uint16_t)(end - start);
+            it->pos = end;
+            return true;
+        }
+
+        size_t len = end - start;
+        if (at_end) len = reader_trim_tail(it->win + start, len);
+
+        if (len == 0) {                              /* nothing but blanks left */
+            it->pos = end;
+            return false;
+        }
+
+        u->kind = READER_PAGE_BODY;
+        u->off = it->off + (uint32_t)start;
+        u->len = (uint16_t)len;
+        it->pos = start + len;
+        return true;
+    }
+}
+
+/* Next body line of the current page: stays on the open logical line while it
+ * has wrapped lines left, then moves on to the next logical line. Headings are
+ * never reached here: a heading always ends the body page in front of it. */
+static bool body_next(reader_iter_t *it, reader_unit_t *u)
+{
+    for (;;) {
+        if (it->open) {
+            if (body_emit(it, u)) return true;
+            it->open = false;
+            continue;
+        }
+
+        if (!line_open(it)) return false;
+        it->kind = READER_PAGE_BODY;          /* resumed body page: never a heading */
+        it->open = true;
+        if (body_emit(it, u)) return true;
+        it->open = false;
+    }
+}
+
+/* Next unit of the book. Returns false when the whole file has been consumed. */
+static bool iter_next(reader_iter_t *it, reader_unit_t *u)
+{
+    for (;;) {
+        if (it->skip) {                              /* drop the rest of a long heading */
+            while (!it->eol) {
+                it->pos = it->len;
+                if (!win_fill(it)) {
+                    it->eol = true;
+                    break;
+                }
+            }
+            it->skip = false;
+            it->open = false;
+        }
+
+        if (it->open) {
+            if (it->kind == READER_PAGE_TITLE) {
+                it->skip = true;
+                it->open = false;
+                continue;
+            }
+            if (body_emit(it, u)) return true;
+            it->open = false;
+            continue;
+        }
+
+        if (!line_open(it)) return false;
+        it->open = true;
+
+        if (it->kind == READER_PAGE_TITLE) {
+            /* Heading: the whole line on its own page, tail trimmed. */
+            size_t end;
+            for (;;) {
+                const size_t avail = it->len - it->pos;
+                if (avail >= READER_SEG_MAX_BYTES) {
+                    end = it->pos + READER_SEG_MAX_BYTES;
+                    break;
+                }
+                if (it->eol) {
+                    end = it->pos + reader_trim_tail(it->win + it->pos, avail);
+                    break;
+                }
+                if (!win_fill(it)) {                 /* cannot grow: take what we have */
+                    end = it->pos + avail;
+                    break;
+                }
+            }
+
+            u->kind = READER_PAGE_TITLE;
+            u->off = it->off + (uint32_t)it->pos;
+            u->len = (uint16_t)(end > it->pos ? end - it->pos : 0);
+            it->pos = end;
+            it->skip = true;
+            return true;
+        }
+
+        if (body_emit(it, u)) return true;
+        it->open = false;
+    }
+}
+
+/* ------------------------------------------------------------- page index */
+
+static const reader_page_block_t *block_of(const reader_t *r, int index)
+{
+    if (r == NULL || index < 0 || index >= r->page_count) return NULL;
+
+    int skip = index / READER_PAGES_PER_BLOCK;
+    const reader_page_block_t *b = r->blocks;
+    while (skip > 0 && b != NULL) {
+        b = b->next;
+        --skip;
+    }
+    return b;
+}
+
+static const reader_page_t *page_ref(const reader_t *r, int index)
+{
+    const reader_page_block_t *b = block_of(r, index);
+    if (b == NULL) return NULL;
+    return &b->page[index % READER_PAGES_PER_BLOCK];
+}
+
+static reader_page_t *page_at(reader_t *r, int index)
+{
+    if (r == NULL || index < 0 || index >= r->page_count) return NULL;
+
+    int skip = index / READER_PAGES_PER_BLOCK;
+    reader_page_block_t *b = r->blocks;
+    while (skip > 0 && b != NULL) {
+        b = b->next;
+        --skip;
+    }
+    if (b == NULL) return NULL;
+    return &b->page[index % READER_PAGES_PER_BLOCK];
+}
+
+/* Append one page. Blocks are calloc'd one at a time, so the largest single
+ * allocation stays sizeof(reader_page_block_t) and heap fragmentation can no
+ * longer fail a pagination. Returns the new page index or -1. */
+static int push_page(reader_t *r, reader_page_block_t **tail, uint8_t kind, uint32_t off)
+{
+    if (*tail == NULL || (r->page_count % READER_PAGES_PER_BLOCK) == 0) {
+        reader_page_block_t *b = calloc(1, sizeof(*b));
+        if (b == NULL) {
+            ESP_LOGE(TAG, "page block allocation failed at %d pages", r->page_count);
+            return -1;
+        }
+        if (*tail != NULL) (*tail)->next = b;
+        else r->blocks = b;
+        *tail = b;
+    }
+
+    reader_page_t *page = &(*tail)->page[r->page_count % READER_PAGES_PER_BLOCK];
+    page->off = off;
+    page->kind = kind;
+    page->lines = 0;
+    return r->page_count++;
 }
 
 /* ------------------------------------------------------------- pagination */
 
 static esp_err_t paginate(reader_t *r)
 {
-    const char *buf = r->buf;
-    size_t n = r->buf_len;
-    int open_page = -1;                            /* open body page, -1 = none */
-    size_t pos = 0;
-
-    for (;;) {
-        size_t eol = pos;
-        while (eol < n && buf[eol] != '\n') ++eol;
-
-        const char *line = buf + pos;
-        size_t len = eol - pos;
-
-        bool blank = true;
-        for (size_t i = 0; i < len; ++i) {
-            if (!reader_blank(line[i])) {
-                blank = false;
-                break;
-            }
-        }
-
-        if (!blank && !reader_separator(line, len)) {
-            if (!reader_blank(line[0])) {
-                /* heading: its own page, heading text only */
-                size_t title_len = reader_trim_tail(line, len);
-                int idx = push_page(r, READER_PAGE_TITLE);
-                if (idx < 0) return ESP_ERR_NO_MEM;
-                r->pages[idx].title = line;
-                r->pages[idx].title_len = title_len;
-                ++r->title_pages;
-                open_page = -1;                /* body restarts after a heading */
-            } else {
-                esp_err_t err = add_body_line(r, &open_page, line, len);
-                if (err != ESP_OK) return err;
-            }
-        }
-
-        if (eol >= n) break;
-        pos = eol + 1;
-    }
-
-    return ESP_OK;
-}
-
-/* -------------------------------------------------------------- file input */
-
-/* Grow-as-you-read so the size never depends on stat()/fseek() support. */
-static esp_err_t read_all(const char *path, char **out_buf, size_t *out_len)
-{
-    FILE *f = fopen(path, "rb");
+    FILE *f = fopen(r->path, "rb");
     if (f == NULL) {
-        ESP_LOGE(TAG, "fopen(%s) failed (errno=%d)", path, errno);
+        ESP_LOGE(TAG, "fopen(%s) failed (errno=%d)", r->path, errno);
         return ESP_ERR_NOT_FOUND;
     }
 
-    size_t cap = READER_READ_CHUNK;
-    size_t len = 0;
-    char *buf = malloc(cap + 1);                    /* +1 keeps a NUL sentinel */
-    if (buf == NULL) {
-        fclose(f);
-        return ESP_ERR_NO_MEM;
-    }
+    reader_iter_t it;
+    iter_reset(&it, f, r->line, sizeof(r->line));
 
-    for (;;) {
-        if (len == cap) {
-            if (cap >= READER_MAX_FILE_BYTES) {
-                char probe;
-                if (fread(&probe, 1, 1, f) > 0) {
-                    ESP_LOGE(TAG, "%s exceeds the %d byte limit",
-                             path, (int)READER_MAX_FILE_BYTES);
-                    free(buf);
-                    fclose(f);
-                    return ESP_ERR_INVALID_SIZE;
-                }
-                break;                              /* exactly at the limit */
-            }
-            size_t next = cap * 2;
-            if (next > READER_MAX_FILE_BYTES) next = READER_MAX_FILE_BYTES;
-            char *grown = realloc(buf, next + 1);
-            if (grown == NULL) {
-                free(buf);
+    reader_page_block_t *tail = NULL;
+    int open_page = -1;
+    bool too_big = false;
+    reader_unit_t u;
+
+    while (iter_next(&it, &u)) {
+        if (u.off + u.len > READER_MAX_FILE_BYTES ||
+            src_pos(&it.src) > READER_MAX_FILE_BYTES) {
+            too_big = true;
+            break;
+        }
+
+        if (u.kind == READER_PAGE_TITLE) {
+            if (push_page(r, &tail, READER_PAGE_TITLE, u.off) < 0) {
                 fclose(f);
                 return ESP_ERR_NO_MEM;
             }
-            buf = grown;
-            cap = next;
+            ++r->title_pages;
+            open_page = -1;                           /* body restarts after a heading */
+            continue;
         }
 
-        size_t want = cap - len;
-        size_t got = fread(buf + len, 1, want, f);
-        len += got;
-        if (got < want) {
-            if (ferror(f)) {
-                ESP_LOGE(TAG, "fread(%s) failed", path);
-                free(buf);
+        reader_page_t *open = (open_page >= 0) ? page_at(r, open_page) : NULL;
+        if (open == NULL || open->lines >= READER_LINES_PER_PAGE) {
+            open_page = push_page(r, &tail, READER_PAGE_BODY, u.off);
+            if (open_page < 0) {
                 fclose(f);
-                return ESP_FAIL;
+                return ESP_ERR_NO_MEM;
             }
-            break;                                  /* EOF */
+            ++r->body_pages;
+            open = page_at(r, open_page);
         }
+        if (open != NULL) ++open->lines;
     }
+
     fclose(f);
 
-    buf[len] = '\0';
-    *out_buf = buf;
-    *out_len = len;
+    if (too_big) {
+        ESP_LOGE(TAG, "%s exceeds the %d byte limit", r->path,
+                 (int)READER_MAX_FILE_BYTES);
+        return ESP_ERR_INVALID_SIZE;
+    }
     return ESP_OK;
 }
 
-/* Drop '\r' in place; CRLF files behave exactly like LF files. */
-static size_t strip_cr(char *buf, size_t len)
+/* ----------------------------------------------------------- page text load */
+
+/* Read the text of one page from the card into r->text[]. Cached, so the
+ * accessors and the renderer can call it freely. */
+static esp_err_t load_page(reader_t *r, int page)
 {
-    size_t w = 0;
-    for (size_t i = 0; i < len; ++i) {
-        if (buf[i] != '\r') buf[w++] = buf[i];
+    const reader_page_t *p = page_ref(r, page);
+    if (p == NULL) return ESP_ERR_INVALID_ARG;
+    if (r->text_page == page) return ESP_OK;
+
+    r->text_page = -1;
+
+    FILE *f = fopen(r->path, "rb");
+    if (f == NULL) {
+        ESP_LOGE(TAG, "fopen(%s) failed (errno=%d)", r->path, errno);
+        return ESP_ERR_NOT_FOUND;
     }
-    return w;
+
+    reader_iter_t it;
+    iter_reset(&it, f, r->line, sizeof(r->line));
+    if (!src_seek(&it.src, p->off)) {
+        fclose(f);
+        ESP_LOGE(TAG, "seek to %u failed for page %d", (unsigned)p->off, page + 1);
+        return ESP_FAIL;
+    }
+    it.off = p->off;
+
+    const bool body = (p->kind == READER_PAGE_BODY);
+    if (body) {
+        /* Resume inside the line at p->off: p->off is the first byte that is
+         * drawn, so the blanks pagination stripped must not be re-counted and a
+         * wrapped tail must never be mistaken for a heading. */
+        it.kind = READER_PAGE_BODY;
+        it.open = true;
+    }
+
+    const int want = body ? p->lines : 1;
+    size_t used = 0;
+    int got = 0;
+    reader_unit_t u;
+
+    while (got < want) {
+        const bool have = body ? body_next(&it, &u) : iter_next(&it, &u);
+        if (!have) break;
+
+        const size_t at = (size_t)(u.off - it.off);
+        size_t copy = u.len;
+        if (at >= it.len) copy = 0;
+        else if (at + copy > it.len) copy = it.len - at;
+        if (used + copy > sizeof(r->text)) copy = sizeof(r->text) - used;
+        if (copy == 0) break;                         /* page text grew shorter */
+
+        memcpy(r->text + used, it.win + at, copy);
+
+        if (body) {
+            r->line_off[got] = (uint16_t)used;
+            r->line_len[got] = (uint16_t)copy;
+        } else {
+            r->title_len = (uint16_t)copy;
+        }
+        used += copy;
+        ++got;
+    }
+
+    fclose(f);
+
+    if (got < want) {
+        ESP_LOGE(TAG, "page %d/%d short read (%d of %d lines)", page + 1,
+                 r->page_count, got, want);
+        return ESP_FAIL;
+    }
+
+    r->text_page = page;
+    return ESP_OK;
 }
 
 /* --------------------------------------------------------------- public API */
@@ -269,14 +576,18 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
     if (r == NULL || dir == NULL) return ESP_ERR_INVALID_ARG;
     reader_close(r);
 
+    ESP_LOGI(TAG, "open %s: heap free=%u largest=%u", dir,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+
     DIR *d = opendir(dir);
     if (d == NULL) {
         ESP_LOGW(TAG, "opendir(%s) failed (errno=%d)", dir, errno);
         return ESP_ERR_NOT_FOUND;
     }
 
-    /* Keep the smallest file name seen so far; compare after building the
-     * full path so stat() can reject directories and stale entries. */
+    /* Keep the smallest file name seen so far; stat() rejects directories and
+     * stale entries before a name is accepted. */
     char *best_path = NULL;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
@@ -322,28 +633,30 @@ esp_err_t reader_open_dir(reader_t *r, const char *dir)
 
     r->path = best_path;                            /* owned by r from here on */
 
-    char *buf = NULL;
-    size_t len = 0;
-    esp_err_t err = read_all(r->path, &buf, &len);
+    struct stat st;
+    r->file_size = -1;
+    if (stat(r->path, &st) == 0 && S_ISREG(st.st_mode)) r->file_size = (int)st.st_size;
+
+    /* stat() size lets an oversized book fail before a single byte is read. */
+    if (r->file_size > READER_MAX_FILE_BYTES) {
+        ESP_LOGE(TAG, "%s is %d bytes, limit is %d", r->path, r->file_size,
+                 (int)READER_MAX_FILE_BYTES);
+        reader_close(r);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    esp_err_t err = paginate(r);
     if (err != ESP_OK) {
         reader_close(r);
         return err;
     }
 
-    r->buf = buf;
-    r->buf_len = strip_cr(buf, len);
-    buf[r->buf_len] = '\0';
-
-    err = paginate(r);
-    if (err != ESP_OK) {
-        reader_close(r);
-        return err;
-    }
-
-    ESP_LOGI(TAG, "path=%s pages=%d title_pages=%d body_pages=%d",
-             r->path, r->page_count, r->title_pages, r->body_pages);
-    ESP_LOGI(TAG, "layout cols=%d lines_per_page=%d bytes=%d",
-             READER_COLS, READER_LINES_PER_PAGE, (int)r->buf_len);
+    ESP_LOGI(TAG, "path=%s size=%d pages=%d title_pages=%d body_pages=%d",
+             r->path, r->file_size, r->page_count, r->title_pages, r->body_pages);
+    ESP_LOGI(TAG, "layout cols=%d lines_per_page=%d heap free=%u largest=%u",
+             READER_COLS, READER_LINES_PER_PAGE,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
     return ESP_OK;
 }
@@ -355,36 +668,40 @@ int reader_page_count(const reader_t *r)
 
 int reader_page_kind(const reader_t *r, int page)
 {
-    if (r == NULL || page < 0 || page >= r->page_count) return -1;
-    return r->pages[page].kind;
+    const reader_page_t *p = page_ref(r, page);
+    return (p != NULL) ? p->kind : -1;
 }
 
 const char *reader_page_title(reader_t *r, int page, size_t *len)
 {
     if (len != NULL) *len = 0;
-    if (r == NULL || page < 0 || page >= r->page_count) return NULL;
-    if (r->pages[page].kind != READER_PAGE_TITLE) return NULL;
 
-    if (len != NULL) *len = r->pages[page].title_len;
-    return r->pages[page].title;
+    const reader_page_t *p = page_ref(r, page);
+    if (p == NULL || p->kind != READER_PAGE_TITLE) return NULL;
+    if (load_page(r, page) != ESP_OK) return NULL;
+
+    if (len != NULL) *len = r->title_len;
+    return r->text;
 }
 
 int reader_page_line_count(const reader_t *r, int page)
 {
-    if (r == NULL || page < 0 || page >= r->page_count) return 0;
-    if (r->pages[page].kind != READER_PAGE_BODY) return 0;
-    return r->pages[page].line_count;
+    const reader_page_t *p = page_ref(r, page);
+    if (p == NULL || p->kind != READER_PAGE_BODY) return 0;
+    return p->lines;
 }
 
 const char *reader_page_line(reader_t *r, int page, int line_index, size_t *len)
 {
     if (len != NULL) *len = 0;
-    if (r == NULL || page < 0 || page >= r->page_count) return NULL;
-    if (r->pages[page].kind != READER_PAGE_BODY) return NULL;
-    if (line_index < 0 || line_index >= r->pages[page].line_count) return NULL;
 
-    if (len != NULL) *len = r->pages[page].line_len[line_index];
-    return r->pages[page].line_ptr[line_index];
+    const reader_page_t *p = page_ref(r, page);
+    if (p == NULL || p->kind != READER_PAGE_BODY) return NULL;
+    if (line_index < 0 || line_index >= p->lines) return NULL;
+    if (load_page(r, page) != ESP_OK) return NULL;
+
+    if (len != NULL) *len = r->line_len[line_index];
+    return r->text + r->line_off[line_index];
 }
 
 const char *reader_book_path(const reader_t *r)
@@ -476,9 +793,15 @@ static esp_err_t draw_run_centered(int y, const char *s, size_t len, uint8_t sca
 
 esp_err_t reader_render_page(reader_t *r, int page)
 {
-    if (r == NULL || page < 0 || page >= r->page_count) return ESP_ERR_INVALID_ARG;
+    const reader_page_t *p = page_ref(r, page);
+    if (p == NULL) return ESP_ERR_INVALID_ARG;
 
-    esp_err_t err = epd_canvas_clear(false);            /* white background */
+    /* Pull the text first: a card that stopped answering must not leave a
+     * half drawn page on the canvas. */
+    esp_err_t err = load_page(r, page);
+    if (err != ESP_OK) return err;
+
+    err = epd_canvas_clear(false);                       /* white background */
     if (err != ESP_OK) return err;
 
     /* Header "current/total" at y = 0, scale 1. The canvas is 212 px wide, so
@@ -488,10 +811,10 @@ esp_err_t reader_render_page(reader_t *r, int page)
     err = epd_draw_string(0, 0, header, 1, true);
     if (err != ESP_OK) return err;
 
-    if (r->pages[page].kind == READER_PAGE_TITLE) {
-        const char *title = r->pages[page].title;
-        const size_t len = r->pages[page].title_len;
-        if (title == NULL || len == 0) return ESP_OK;
+    if (p->kind == READER_PAGE_TITLE) {
+        const char *title = r->text;
+        const size_t len = r->title_len;
+        if (len == 0) return ESP_OK;
 
         const int wide_cols = canvas_cols(2);           /* 13 at EPD 8x17 */
         if (count_cols(title, len, wide_cols + 1) <= wide_cols) {
@@ -513,16 +836,16 @@ esp_err_t reader_render_page(reader_t *r, int page)
     }
 
     /* Body page: line i at y = 17 * (i + 1), at most 5 lines, 26 columns. */
-    int lines = reader_page_line_count(r, page);
+    int lines = p->lines;
     if (lines > READER_LINES_PER_PAGE) lines = READER_LINES_PER_PAGE;
 
     const int body_cols = canvas_cols(1);
     for (int i = 0; i < lines; ++i) {
-        size_t len = 0;
-        const char *text = reader_page_line(r, page, i, &len);
-        if (text == NULL) continue;
+        const size_t len = r->line_len[i];
+        if (len == 0) continue;
 
-        err = draw_run(0, EPD_TEXT_CHAR_HEIGHT * (i + 1), text, len, body_cols, 1);
+        err = draw_run(0, EPD_TEXT_CHAR_HEIGHT * (i + 1),
+                       r->text + r->line_off[i], len, body_cols, 1);
         if (err != ESP_OK) return err;
     }
     return err;
@@ -532,8 +855,22 @@ void reader_close(reader_t *r)
 {
     if (r == NULL) return;
 
-    free(r->pages);
-    free(r->buf);
+    reader_page_block_t *b = r->blocks;
+    while (b != NULL) {
+        reader_page_block_t *next = b->next;
+        free(b);
+        b = next;
+    }
     free(r->path);
-    memset(r, 0, sizeof(*r));
+
+    r->path = NULL;
+    r->file_size = 0;
+    r->blocks = NULL;
+    r->page_count = 0;
+    r->title_pages = 0;
+    r->body_pages = 0;
+    r->text_page = -1;
+    r->title_len = 0;
+    memset(r->line_off, 0, sizeof(r->line_off));
+    memset(r->line_len, 0, sizeof(r->line_len));
 }
