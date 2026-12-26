@@ -366,6 +366,9 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
     res->acmd41_first = 0xFF;
     res->acmd41_last = 0xFF;
     res->cmd55_last = 0xFF;
+    /* memset() leaves live_cmd0 at 0x00, which the verdict reads as "the card
+     * answered a late CMD0".  Until a command actually answers, it is 0xFF. */
+    res->live_cmd0 = 0xFF;
 
     bb_pins_acquire(mosi, miso);
     bb_clock_bytes(10);                   /* CS high, >= 74 clocks */
@@ -713,6 +716,12 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
                      sector_zero[4], sector_zero[5], sector_zero[6], sector_zero[7]);
         }
 #endif
+    } else if (init.cmd0 != 0x01 && init.tries == 0) {
+        snprintf(report.init_note, sizeof(report.init_note), "no response: CMD0=0x%02X", init.cmd0);
+        ESP_LOGE(TAG, "[init]  verdict: the card never answered (CMD0=0x%02X, MISO stayed high).", init.cmd0);
+        ESP_LOGE(TAG, "[init]  This is electrical, not a driver fault: check that the card is seated,");
+        ESP_LOGE(TAG, "[init]  that the module gets 5V on VIN, and that CS=GPIO%d MOSI=GPIO%d MISO=GPIO%d"
+                 " SCK=GPIO%d are intact.", SD_PIN_CS, mosi, miso, SD_PIN_SCK);
     } else if (init.live_cmd0 == 0xFF) {
         snprintf(report.init_note, sizeof(report.init_note), "dead: CMD0 also 0xFF");
         ESP_LOGE(TAG, "[init]  verdict: card stopped answering - CMD0 after the ACMD41 loop read 0xFF too");
