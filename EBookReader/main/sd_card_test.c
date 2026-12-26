@@ -160,12 +160,12 @@ static void bb_pins_release(void)
 }
 
 #if SD_RAW_SPI_DIAGNOSTIC
-static void raw_spi_cmd0_probe(spi_host_device_t host_id)
+static void raw_spi_cmd0_probe(spi_host_device_t host_id, uint8_t mode)
 {
     spi_device_handle_t dev = NULL;
     spi_device_interface_config_t dev_cfg = {
         .clock_speed_hz = 50000,
-        .mode = 1,
+        .mode = mode,
         .spics_io_num = GPIO_NUM_NC,
         .queue_size = 1,
     };
@@ -218,11 +218,12 @@ static void raw_spi_cmd0_probe(spi_host_device_t host_id)
     ret = spi_device_polling_transmit(dev, &cmd_t);
     gpio_set_level(SD_PIN_CS, 1);
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "[raw] CMD0 rx: %02X %02X %02X %02X %02X %02X | %02X %02X %02X %02X %02X %02X",
+        ESP_LOGI(TAG, "[raw] mode=%u CMD0 rx: %02X %02X %02X %02X %02X %02X | %02X %02X %02X %02X %02X %02X",
+                 mode,
                  rx_frame[0], rx_frame[1], rx_frame[2], rx_frame[3], rx_frame[4], rx_frame[5],
                  rx_frame[6], rx_frame[7], rx_frame[8], rx_frame[9], rx_frame[10], rx_frame[11]);
     } else {
-        ESP_LOGE(TAG, "[raw] CMD0 transfer failed: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "[raw] mode=%u CMD0 transfer failed: %s", mode, esp_err_to_name(ret));
     }
 
 done:
@@ -762,7 +763,9 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "[bus] enabled internal pull-ups on CS/SCK/MOSI/MISO");
 
 #if SD_RAW_SPI_DIAGNOSTIC
-    raw_spi_cmd0_probe(SD_SPI_HOST);
+    for (uint8_t mode = 0; mode < 4; ++mode) {
+        raw_spi_cmd0_probe(SD_SPI_HOST, mode);
+    }
 #endif
 
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
