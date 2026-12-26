@@ -47,7 +47,7 @@ static const char *TAG = "SD_TEST";
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
-#define SD_MAX_FREQ_KHZ   100   /* conservative identification frequency */
+#define SD_MAX_FREQ_KHZ   50    /* match the bit-bang validation clock */
 
 /* 50 kHz. The spec allows 100..400 kHz for identification, but slower is
  * strictly safer across jumper wires, and 50 kHz costs us 20 ms per command. */
@@ -655,6 +655,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     esp_log_level_set("sdmmc_cmd", ESP_LOG_DEBUG);
     esp_log_level_set("sdmmc_common", ESP_LOG_DEBUG);
     esp_log_level_set("sdspi_host", ESP_LOG_DEBUG);
+    esp_log_level_set("sdspi_transaction", ESP_LOG_DEBUG);
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.slot = SD_SPI_HOST;
@@ -681,6 +682,9 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_cfg.host_id = SD_SPI_HOST;
     slot_cfg.gpio_cs = SD_PIN_CS;
+    /* The card is already released high at reset; avoid an extra busy-poll
+     * transaction before each command while diagnosing the command boundary. */
+    slot_cfg.wait_for_miso = -1;
 
     esp_vfs_fat_mount_config_t mount_cfg = {
         .format_if_mount_failed = false,  /* never touch user data */
