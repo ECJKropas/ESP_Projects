@@ -43,7 +43,7 @@ static const char *TAG = "SD_TEST";
 #define SD_PIN_MOSI   19
 #define SD_PIN_MISO   23
 
-#define SD_SPI_HOST       SPI2_HOST
+#define SD_SPI_HOST       SPI3_HOST
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
@@ -647,7 +647,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     ESP_LOGI(TAG, "[init]  using native ESP-IDF SDSPI initialization (bit-bang only probes pins)");
 #endif
 
-    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI2 @ %d kHz",
+    ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI3 @ %d kHz",
              SD_MOUNT_POINT, SD_PIN_CS, SD_PIN_SCK, mosi, miso, SD_MAX_FREQ_KHZ);
 
     /* Keep the lower-layer reason visible while this bring-up test is active. */
@@ -668,7 +668,10 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
     };
-    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SDSPI_DEFAULT_DMA);
+    /* On ESP32, SDSPI_DEFAULT_DMA is tied to the SPI2 default host.  This
+     * project uses the VSPI signal group (SPI3), so let IDF choose a DMA
+     * channel compatible with the selected host. */
+    ret = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(ret));
         goto finish;
