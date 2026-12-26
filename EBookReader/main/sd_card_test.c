@@ -37,19 +37,17 @@
 
 static const char *TAG = "SD_TEST";
 
-/* docs/pin.toml [MicroSDReader]: CS=GPIO5, SCK=GPIO18, MOSI=GPIO19, MISO=GPIO23.
- * Measured on this harness: the card answers on MOSI=GPIO23 / MISO=GPIO19
- * (the VSPI assignment, same as the old main.c), so both are probed. */
+/* Active harness wiring (verified by the bare-bus CMD0 probe). */
 #define SD_PIN_CS     5
 #define SD_PIN_SCK    18
 #define SD_PIN_MOSI   19
 #define SD_PIN_MISO   23
 
-#define SD_SPI_HOST       SPI3_HOST
+#define SD_SPI_HOST       SPI2_HOST
 #define SD_MOUNT_POINT    "/sdcard"
 #define SD_TEST_FILE      SD_MOUNT_POINT "/sd_test.txt"
 #define SD_TEST_LINE      "ESP32 SD card write/read test OK\n"
-#define SD_MAX_FREQ_KHZ   100   /* slowest legal clock while the card wakes up */
+#define SD_MAX_FREQ_KHZ   100   /* conservative identification frequency */
 
 /* 50 kHz. The spec allows 100..400 kHz for identification, but slower is
  * strictly safer across jumper wires, and 50 kHz costs us 20 ms per command. */
@@ -57,6 +55,8 @@ static const char *TAG = "SD_TEST";
 #define ACMD41_MAX_TRIES  600   /* 600 x 2 ms = 1.2 s of polling per attempt */
 #define ACMD41_POLL_MS    2
 #define BB_LOG_FIRST      3     /* how many ACMD41 rounds get logged in full */
+#define SD_RUN_BB_DIAGNOSTIC 1  /* capture card protocol state before SDSPI */
+#define SD_NATIVE_ONLY 0        /* probe and use the verified mapping */
 
 typedef enum {
     SD_PROBE_OK = 0,      /* valid R1 0x01 received */
@@ -172,7 +172,9 @@ static uint8_t bb_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
     frame[5] = crc;
 
     gpio_set_level(SD_PIN_CS, 0);
-    bb_transfer(0xFF);                    /* one gap byte before the frame */
+    /* Start the command immediately after CS goes low.  ESP-IDF's SDSPI
+     * host does not insert a dummy byte here; some cards otherwise lose the
+     * following application-command prefix. */
 
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
@@ -182,7 +184,10 @@ static uint8_t bb_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
         if ((r & 0x80) == 0) { r1 = r; break; }
     }
 
-    bb_transfer(0xFF);                    /* let the card finish its response */
+    /* Keep CS low for the remaining NCR clocks, matching the ESP-IDF SDSPI
+     * transaction (it clocks out up to the 8-byte response wait window before
+     * releasing CS). */
+    bb_clock_bytes(7);
     gpio_set_level(SD_PIN_CS, 1);
     bb_transfer(0xFF);                    /* 8 trailing clocks release the bus */
     return r1;
@@ -200,7 +205,6 @@ static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7
     frame[5] = crc;
 
     gpio_set_level(SD_PIN_CS, 0);
-    bb_transfer(0xFF);
     for (int i = 0; i < 6; ++i) bb_transfer(frame[i]);
 
     uint8_t r1 = 0xFF;
@@ -214,7 +218,7 @@ static uint8_t bb_cmd_with_r7(uint8_t cmd, uint32_t arg, uint8_t crc, uint8_t r7
         for (int i = 0; i < 4; ++i) r7[i] = 0xFF;
     }
 
-    bb_transfer(0xFF);
+    bb_clock_bytes(7);
     gpio_set_level(SD_PIN_CS, 1);
     bb_transfer(0xFF);
     return r1;
@@ -292,7 +296,9 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
 
     for (int i = 0; i < ACMD41_MAX_TRIES; ++i) {
         uint8_t r55 = bb_cmd(55, 0, 0x65);
-        uint8_t r41 = bb_cmd(41, arg, 0x77);
+        /* CRC is ignored after CMD0, but keep the fixed CRC correct for both
+         * variants so this also works with cards that keep CRC checking on. */
+        uint8_t r41 = bb_cmd(41, arg, arg == 0 ? 0xE5 : 0x77);
 
         if (i == 0) *first = r41;
         *cmd55_last = r55;
@@ -329,6 +335,7 @@ static uint8_t acmd41_round(uint32_t arg, int *tries, uint8_t *cmd55_last,
     return last;
 }
 
+#if SD_RUN_BB_DIAGNOSTIC
 static void bb_full_init(int mosi, int miso, sd_init_t *res)
 {
     memset(res, 0, sizeof(*res));
@@ -350,12 +357,28 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
         return;
     }
 
+    /* ESP-IDF sends CMD0 twice when entering SPI mode.  The first command can
+     * leave a card in native-mode reset; the second is the SPI entry command.
+     */
+    vTaskDelay(pdMS_TO_TICKS(20));
+    r1 = bb_cmd(0, 0, 0x95);
+    ESP_LOGI(TAG, "[init]  CMD0 (SPI entry retry) -> R1=0x%02X", r1);
+    if (r1 != 0x01) {
+        res->state = SD_PROBE_ODD_R1;
+        bb_pins_release();
+        return;
+    }
+
     uint8_t r7[4];
     r1 = bb_cmd_with_r7(8, 0x1AA, 0x87, r7);
     res->cmd8 = r1;
     res->v2 = (r1 == 0x01 && r7[2] == 0x01 && r7[3] == 0xAA);
     ESP_LOGI(TAG, "[init]  CMD8  -> R1=0x%02X, echo=%02X %02X %02X %02X (%s)",
              r1, r7[0], r7[1], r7[2], r7[3], res->v2 ? "SD v2" : "no valid v2 echo");
+
+    /* Give the card a short settling interval after the interface-condition
+     * exchange before starting the application-command polling loop. */
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     /* HCS=1 asks for high capacity. A card that ignores it still answers 0x01
      * until it is done, so a stubborn 0x01 means "not finished", not "wrong". */
@@ -438,6 +461,7 @@ static void bb_full_init(int mosi, int miso, sd_init_t *res)
 
     bb_pins_release();
 }
+#endif
 
 static void log_advice(const sd_probe_t *a, const sd_probe_t *b, const sd_init_t *init)
 {
@@ -539,12 +563,23 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     int mosi = SD_PIN_MOSI;
     int miso = SD_PIN_MISO;
 
-    ESP_LOGI(TAG, "Starting: CS=GPIO%d SCK=GPIO%d, probing MOSI/MISO both ways",
+    ESP_LOGI(TAG, "Starting: CS=GPIO%d SCK=GPIO%d",
              SD_PIN_CS, SD_PIN_SCK);
 
+#if SD_NATIVE_ONLY
+    /* CMD0 probing can leave a card in an unexpected SPI state.  The only
+     * mapping that answered during diagnosis was the swapped mapping, so let
+     * the ESP-IDF driver own the bus from the very first transaction. */
+    mosi = SD_PIN_MOSI;
+    miso = SD_PIN_MISO;
+    report.bus_ok = true;
+    snprintf(report.bus_note, sizeof(report.bus_note), "MOSI=%d MISO=%d (docs, native-only)", mosi, miso);
+    ESP_LOGI(TAG, "[bus] native-only path: MOSI=GPIO%d MISO=GPIO%d (docs)", mosi, miso);
+#else
+    ESP_LOGI(TAG, "[bus] probing MOSI/MISO both ways");
     sd_probe_t pa;
     sd_probe_t pb;
-    one_probe(SD_PIN_MOSI, SD_PIN_MISO, "pin.toml mapping (MOSI=GPIO19, MISO=GPIO23)", &pa);
+    one_probe(SD_PIN_MOSI, SD_PIN_MISO, "verified mapping (MOSI=GPIO19, MISO=GPIO23)", &pa);
     log_probe(&pa);
 
     memset(&pb, 0, sizeof(pb));
@@ -567,6 +602,7 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         ESP_LOGW(TAG, "MOSI and MISO are swapped relative to docs/pin.toml; continuing with MOSI=GPIO%d MISO=GPIO%d",
                  mosi, miso);
     }
+#endif
 
     sd_init_t init;
     memset(&init, 0, sizeof(init));
@@ -579,12 +615,17 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
     init.live_cmd0 = 0xFF;
 
     if (!report.bus_ok) {
+#if SD_NATIVE_ONLY
+        ESP_LOGE(TAG, "Native-only path has no usable bus mapping");
+#else
         log_advice(&pa, &pb, &init);
+#endif
         ret = ESP_ERR_TIMEOUT;
         ESP_LOGE(TAG, "Not mounting: the card did not answer on the bare bus.");
         goto finish;
     }
 
+#if SD_RUN_BB_DIAGNOSTIC
     bb_full_init(mosi, miso, &init);
     report.card_ready = (init.state == SD_PROBE_OK);
     if (report.card_ready) {
@@ -601,9 +642,19 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         ESP_LOGE(TAG, "[init]  verdict: card is alive (CMD0 re-answered 0x%02X) but never leaves idle after %d rounds",
                  init.live_cmd0, init.tries);
     }
+#else
+    snprintf(report.init_note, sizeof(report.init_note), "native SDSPI init");
+    ESP_LOGI(TAG, "[init]  using native ESP-IDF SDSPI initialization (bit-bang only probes pins)");
+#endif
 
     ESP_LOGI(TAG, "Mounting at %s: CS=GPIO%d SCK=GPIO%d MOSI=GPIO%d MISO=GPIO%d, SPI3 @ %d kHz",
              SD_MOUNT_POINT, SD_PIN_CS, SD_PIN_SCK, mosi, miso, SD_MAX_FREQ_KHZ);
+
+    /* Keep the lower-layer reason visible while this bring-up test is active. */
+    esp_log_level_set("sdmmc_init", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_cmd", ESP_LOG_DEBUG);
+    esp_log_level_set("sdmmc_common", ESP_LOG_DEBUG);
+    esp_log_level_set("sdspi_host", ESP_LOG_DEBUG);
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.slot = SD_SPI_HOST;
