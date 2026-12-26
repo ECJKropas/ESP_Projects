@@ -315,6 +315,16 @@ static uint8_t raw_spi_cmd(spi_device_handle_t dev, uint8_t cmd, uint32_t arg,
     gpio_set_level(SD_PIN_CS, 1);
     if (ret != ESP_OK) return 0xff;
 
+    /* Give the card the same trailing clocks as bb_cmd() and the ESP-IDF
+     * SDSPI driver after CS is released. */
+    uint8_t release_byte = 0xff;
+    spi_transaction_t release_t = {
+        .length = 8,
+        .tx_buffer = &release_byte,
+        .rx_buffer = &release_byte,
+    };
+    spi_device_polling_transmit(dev, &release_t);
+
     int response_index = -1;
     for (int i = 6; i < 22; ++i) {
         if ((rx[i] & 0x80) == 0) {
