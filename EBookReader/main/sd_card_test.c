@@ -801,6 +801,35 @@ esp_err_t sd_card_selftest(sd_card_report_t *out)
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
     };
+
+    /* Reproduce the known-good idle state before the SPI matrix is attached.
+     * SD requires CS high and MOSI high during the power-up clocks; relying
+     * on reset-time GPIO defaults makes that sequence fragile. */
+    gpio_reset_pin(SD_PIN_CS);
+    gpio_reset_pin(SD_PIN_SCK);
+    gpio_reset_pin(mosi);
+    gpio_reset_pin(miso);
+    gpio_config_t idle_out = {
+        .pin_bit_mask = (1ULL << SD_PIN_CS) | (1ULL << SD_PIN_SCK) | (1ULL << mosi),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&idle_out);
+    gpio_config_t idle_in = {
+        .pin_bit_mask = 1ULL << miso,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&idle_in);
+    gpio_set_level(SD_PIN_CS, 1);
+    gpio_set_level(SD_PIN_SCK, 0);
+    gpio_set_level(mosi, 1);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
     /* SD identification consists of short command/response transfers.  Keep
      * this bring-up path on the CPU-driven SPI transaction path so a DMA
      * channel assignment cannot affect command framing on ESP32 VSPI. */
