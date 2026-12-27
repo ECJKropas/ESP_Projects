@@ -63,6 +63,11 @@ extern "C" {
 #ifndef INPUT_HALL_SOURCE_ID
 #define INPUT_HALL_SOURCE_ID 0      /* 注册到 input_manager 的槽位号，须与 input_register_source() 一致 */
 #endif
+
+/*! hall 在 input_manager 中的槽位号，供 input_register_source(INPUT_SOURCE_HALL, ...) 使用。
+ *  与 INPUT_HALL_SOURCE_ID 是同一个值，只是应用层的可读别名。 */
+#define INPUT_SOURCE_HALL ((input_source_id_t)INPUT_HALL_SOURCE_ID)
+
 #define INPUT_HALL_TASK_NAME "input_hall"
 #define INPUT_HALL_TASK_PRIORITY 5
 #define INPUT_HALL_TASK_STACK_SIZE 3072
