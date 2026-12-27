@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 9402c18aa37537e73c8147051d320866_1e93931e012711f2b8f452540038ca45
+    ReservedCode1: OlnJ393DBMKfJK54vo458BfZIw+I5LCAI7sYuEMEqQMfihVHsWKgEpvwaA+QmzV6eYBAKFCCo0nlhSyVxlpUAUZs8sQPLHOnno2hg2hnE1f5MeAZtfxIq1hB9qLmoCM1gVG6ioENn3vSGzjYp5kiY6rcTplUOTq1S4cHNCuGQYuyR6cT2X3Rfz3RtB0=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 9402c18aa37537e73c8147051d320866_1e93931e012711f2b8f452540038ca45
+    ReservedCode2: OlnJ393DBMKfJK54vo458BfZIw+I5LCAI7sYuEMEqQMfihVHsWKgEpvwaA+QmzV6eYBAKFCCo0nlhSyVxlpUAUZs8sQPLHOnno2hg2hnE1f5MeAZtfxIq1hB9qLmoCM1gVG6ioENn3vSGzjYp5kiY6rcTplUOTq1S4cHNCuGQYuyR6cT2X3Rfz3RtB0=
+---
+
 # 架构说明
 
 ## 仓库结构
@@ -121,3 +132,4 @@ app_main()
 ## 已知问题
 
 1. **`MagnetDetector` 是悬空 gitlink**：根仓库把 `MagnetDetector` 记录为 mode 160000（子模块），但仓库没有 `.gitmodules`，克隆后会得到一个空目录且 `git submodule` 无法初始化。处理方式二选一：补 `.gitmodules`，或 `git rm --cached MagnetDetector` 后作为普通目录纳入。
+*（内容由AI生成，仅供参考）*

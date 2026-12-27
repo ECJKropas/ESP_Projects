@@ -21,9 +21,19 @@
  *     separator, is a heading ("Volume 1", "Cover", ...). Every heading gets
  *     its own page that contains the heading only;
  *   - every other line is body text: leading blanks are stripped, the line is
- *     hard-wrapped at 26 display columns, 5 wrapped lines per page;
- *   - non-ASCII bytes are skipped as whole UTF-8 sequences and take no column
- *     width, so a CJK/UTF-8 byte cannot split a line or crash the parser.
+ *     hard-wrapped at 26 display columns, READER_LINES_PER_PAGE (5) wrapped
+ *     lines per page; its first display line starts READER_PARA_INDENT (4)
+ *     columns in, i.e. indented by two hanzi / 16 px like a printed paragraph,
+ *     and is wrapped 4 columns narrower so nothing is pushed off the canvas;
+ *   - the row under the last body line is the footer: the page number
+ *     "page/total" bottom-left and, on a body page, the heading of the chapter
+ *     the page belongs to ("第2章 序曲") bottom-right, clipped and ended in an
+ *     ellipsis when it would reach the page number;
+ *   - a UTF-8 character is measured and drawn as one unit: printable ASCII is
+ *     one 8 px column, a character with a glyph in the embedded 16x16 hanzi
+ *     table (main/zh_cn_font.bin) is two columns / 16 px wide and is never
+ *     split across a line break, and a character the table does not cover is
+ *     skipped without taking a column, so stray UTF-8 cannot crash the parser.
  *
  * Memory contract: the book is NEVER held in RAM. reader_open_dir() streams the
  * file once to build a page index (8 bytes per page, allocated in 64-page
@@ -50,11 +60,21 @@ extern "C" {
 #endif
 
 #define READER_COLS            26                       /* display columns per body line */
+/* Body lines per page. The canvas is 104 px high and a text row is 17 px, so
+ * six rows fit: READER_LINES_PER_PAGE text rows at y = 17 * i, starting on the
+ * very first row, plus the footer row at y = 17 * READER_LINES_PER_PAGE = 85. */
 #define READER_LINES_PER_PAGE  5                        /* body lines per page */
-/* Book the reader looks for first. Only 0x20..0x7E is rendered, so the default
- * book is deliberately ASCII: a CJK text would show up as empty lines. A card
- * without this file still boots on the first *.txt next to it. */
-#define READER_DEFAULT_BOOK    "TheOldManAndTheSea.txt"
+/* Bytes of a chapter heading the footer keeps. A heading longer than the
+ * footer has room for is clipped on the right and ended with an ellipsis. */
+#define READER_CHAPTER_BYTES   40
+/* Blank columns drawn in front of the first display line of every body
+ * paragraph: 4 columns = two hanzi (2 x 8 px) = 16 px. That first line is
+ * wrapped to READER_COLS - READER_PARA_INDENT columns, so the indent never
+ * pushes text past the right edge. Wrapped continuation lines stay flush left. */
+#define READER_PARA_INDENT     4
+/* Book the reader looks for first, compared case-insensitively. A card without
+ * this file still boots on the first *.txt next to it. */
+#define READER_DEFAULT_BOOK    "BallLightning.txt"
 /* Input cap. The book is streamed, so this costs disk time, not RAM. */
 #define READER_MAX_FILE_BYTES  (1024 * 1024)            /* hard input limit */
 /* Index cap: 8 bytes per page, so 8192 pages is a 64 KiB page index. A book
@@ -64,7 +84,8 @@ extern "C" {
 /* Byte cap for one wrapped display line: 26 ASCII columns plus the UTF-8
  * sequences that take no column width. */
 #define READER_SEG_MAX_BYTES   96
-/* One page of text, 5 wrapped lines, plus slack for a split UTF-8 sequence. */
+/* One page of text, READER_LINES_PER_PAGE wrapped lines, plus slack for a split
+ * UTF-8 sequence. */
 #define READER_TEXT_MAX        512
 /* Sliding window over one logical line. A line longer than the window is
  * consumed in place, so no buffer as long as the line itself is ever needed.
@@ -84,6 +105,7 @@ typedef struct reader_page {
     uint32_t off;                                        /* file offset of the first drawn byte */
     uint8_t kind;                                        /* reader_page_kind_t */
     uint8_t lines;                                       /* body lines, 1..READER_LINES_PER_PAGE */
+    uint8_t indent_mask;                                 /* bit n: line n starts a paragraph */
 } reader_page_t;
 
 typedef struct reader_page_block {
@@ -103,6 +125,7 @@ typedef struct reader {
     int text_page;                                       /* page sitting in text[], -1 when empty */
     uint16_t line_off[READER_LINES_PER_PAGE];            /* body line offset inside text[] */
     uint16_t line_len[READER_LINES_PER_PAGE];
+    uint8_t line_indent[READER_LINES_PER_PAGE];           /* blank columns before a body line */
     uint16_t title_len;
     char text[READER_TEXT_MAX];
 
@@ -138,15 +161,21 @@ const char *reader_book_path(const reader_t *r);
  *
  * Layout (canvas is landscape 212 x 104, origin top-left):
  *   - the canvas is cleared to white first;
- *   - header "page/total" at y = 0, scale 1;
+ *   - footer at y = EPD_TEXT_CHAR_HEIGHT * READER_LINES_PER_PAGE = 85,
+ *     scale 1: the page number "page/total" on the left, and on a body page the
+ *     heading of the chapter the page belongs to ("第2章 序曲") right aligned on
+ *     the same row. The chapter is clipped from the right and ended with "…"
+ *     whenever it would reach the page number, so the two never overlap;
  *   - title page: the title only, centred on y = 40, scale 2 when it fits in
  *     13 columns (212 / 16), otherwise scale 1 with a hard wrap at 26 columns
  *     and at most two lines; body text is never drawn on a title page;
  *   - body page: at most READER_LINES_PER_PAGE lines, line i at
- *     y = EPD_TEXT_CHAR_HEIGHT * (i + 1), left aligned, scale 1, clipped at
+ *     y = EPD_TEXT_CHAR_HEIGHT * i, left aligned, scale 1, clipped at
  *     26 columns.
- * Text is drawn byte by byte from pointer + length (never assumed to be NUL
- * terminated); bytes outside 0x20 .. 0x7E are skipped and take no column.
+ * Text is drawn character by character from pointer + length (never assumed to
+ * be NUL terminated): printable ASCII through the firmware glyph table, a hanzi
+ * as a 16x16 blit from the embedded blob (2 columns wide, one pixel lower than
+ * the ASCII cell so the baselines line up), anything else skipped.
  *
  * Returns ESP_ERR_INVALID_ARG for a NULL reader or an out-of-range page, and
  * propagates the first canvas error. Nothing is flushed, so a caller that wants

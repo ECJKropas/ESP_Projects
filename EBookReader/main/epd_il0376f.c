@@ -325,6 +325,42 @@ esp_err_t epd_canvas_vline(int x, int y, int h, bool black)
     return epd_canvas_fill_rect(x, y, 1, h, black);
 }
 
+esp_err_t epd_canvas_blit_1bpp(int x, int y, int w, int h,
+                               const uint8_t *data, int stride,
+                               uint8_t scale, bool black)
+{
+    if (data == NULL || w <= 0 || h <= 0 || stride <= 0 || scale == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    canvas_ensure();
+    const int s = (int)scale;
+    /* Columns the stride can actually address, so a too small stride clips
+     * instead of reading past the bitmap. */
+    const int max_bits = stride * 8;
+    const int cols = (w < max_bits) ? w : max_bits;
+
+    for (int gy = 0; gy < h; ++gy) {
+        const uint8_t *row = data + (size_t)gy * (size_t)stride;
+        for (int gx = 0; gx < cols; ++gx) {
+            if (((row[gx / 8] >> (7 - (gx % 8))) & 1u) == 0) continue;
+
+            const int px = x + gx * s;
+            const int py = y + gy * s;
+
+            if (s == 1) {
+                /* Fast path: one canvas pixel per glyph pixel. */
+                if (px >= 0 && px < EPD_CANVAS_WIDTH && py >= 0 && py < EPD_CANVAS_HEIGHT) {
+                    canvas_put(px, py, black);
+                }
+            } else {
+                (void)epd_canvas_fill_rect(px, py, s, s, black);
+            }
+        }
+    }
+    return ESP_OK;
+}
+
 /* ---- ASCII text (glyphs from main/font.h, 8 x 17, codes 0x20 .. 0x7E) ----- */
 
 static bool text_code_supported(unsigned char code)

@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 9402c18aa37537e73c8147051d320866_1cf5452b012711f2b8f452540038ca45
+    ReservedCode1: hBfK5sJvhn1aC5tQE+r19jM65WvSejjcnwlnz9CE2JS3XwjoA6UIg0dq+s8dnD2VKcx2J14qtvllr8VdVdNOceEGFv9TFmBXOqEqPqJwkHR3DBuICD8ON6/aW80EHQcCUpyZ7h59mw+b1gRcqigG53CQS6Nq+0yR5XKH9H1UR18HJ6sRgMygZDRKb3U=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 9402c18aa37537e73c8147051d320866_1cf5452b012711f2b8f452540038ca45
+    ReservedCode2: hBfK5sJvhn1aC5tQE+r19jM65WvSejjcnwlnz9CE2JS3XwjoA6UIg0dq+s8dnD2VKcx2J14qtvllr8VdVdNOceEGFv9TFmBXOqEqPqJwkHR3DBuICD8ON6/aW80EHQcCUpyZ7h59mw+b1gRcqigG53CQS6Nq+0yR5XKH9H1UR18HJ6sRgMygZDRKb3U=
+---
+
 # EBookReader 文档索引
 
 EBookReader 是 ESP32 墨水屏阅读器工程。本目录是唯一文档入口，内容以 **master 分支代码**为准。
@@ -32,3 +43,4 @@ EBookReader 是 ESP32 墨水屏阅读器工程。本目录是唯一文档入口�
 ## 现状
 
 墨水屏（WF0213T1PCZ04 / IL0376F）与 MicroSD（SDSPI）均已可用并在 `app_main` 中跑通自检；阅读器业务逻辑（文件浏览、翻页、排版）尚未开始。构建与烧录见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+*（内容由AI生成，仅供参考）*

@@ -117,6 +117,22 @@ esp_err_t epd_canvas_hline(int x, int y, int w, bool black);
 /* Vertical line of h pixels starting at (x, y), clipped to the canvas. */
 esp_err_t epd_canvas_vline(int x, int y, int h, bool black);
 
+/*
+ * Blit a row-major, MSB-first, 1 bit per pixel bitmap onto the canvas with its
+ * top-left corner at (x, y). data holds h rows of stride bytes, a set bit is a
+ * foreground pixel drawn as black (black = true) or white (black = false); the
+ * caller's buffer is never modified. Every source pixel becomes a scale x scale
+ * block, so scale = 1 is 1:1 and scale = 2 doubles both axes. Anything outside
+ * the canvas is clipped.
+ * This is the glyph path for fonts that live outside the firmware's own ASCII
+ * table (the 16 x 16 hanzi blob), and it avoids one call per pixel.
+ * Returns ESP_ERR_INVALID_ARG for NULL data, a non-positive width/height/stride
+ * or scale == 0.
+ */
+esp_err_t epd_canvas_blit_1bpp(int x, int y, int w, int h,
+                               const uint8_t *data, int stride,
+                               uint8_t scale, bool black);
+
 /* ------------------------------------------------------------------------- */
 /* ASCII text (glyphs from main/font.h, 8 x 17, codes 0x20 .. 0x7E)           */
 /* ------------------------------------------------------------------------- */

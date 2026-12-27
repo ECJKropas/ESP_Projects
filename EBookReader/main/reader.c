@@ -11,6 +11,7 @@
  */
 #include "reader.h"
 #include "epd_il0376f.h"                /* canvas + glyph API, drawing only */
+#include "zh_cn_font.h"                 /* 16x16 hanzi blob, read from flash */
 
 #include <dirent.h>
 #include <errno.h>
@@ -23,6 +24,37 @@
 #include "esp_log.h"
 
 static const char *TAG = "reader";
+
+/* A hanzi is 16 px wide, i.e. exactly two 8 px ASCII columns. The canvas is
+ * 212 px wide, so READER_COLS (26) of them are 208 px and still fit. */
+#define READER_HANZI_COLS 2
+/* A 16 px glyph sits one pixel lower than an 8x17 ASCII cell so its ink lines up
+ * with the ASCII baseline instead of floating above it. */
+#define READER_HANZI_DY   1
+
+/* The paragraph indent is drawn inside the READER_COLS field, so it must leave
+ * columns over for text. */
+_Static_assert(READER_PARA_INDENT < READER_COLS,
+               "READER_PARA_INDENT must leave text columns on a body line");
+
+/* --------------------------------------------------------------- footer */
+
+/* The footer owns the text row under the last body line: the page number sits
+ * bottom-left, the chapter heading right aligned on the same row. Body text
+ * starts on the very first row (y = 0), so nothing is left blank on top. */
+#define READER_FOOTER_Y       (EPD_TEXT_CHAR_HEIGHT * READER_LINES_PER_PAGE)
+/* Blank columns kept between the page number and the chapter heading. */
+#define READER_FOOTER_GAP     1
+/* Chapter pages are searched this far back from the page being drawn. A chapter
+ * usually lasts hundreds of pages; the window only has to bridge the plain
+ * headings (author, sub titles) that can sit in between. */
+#define READER_CHAPTER_LOOKBACK 96
+/* Elided tail, one hanzi wide in gb2312. Falls back to "..." when the embedded
+ * table has no glyph for U+2026. */
+#define READER_ELLIPSIS       "\xE2\x80\xA6"
+
+_Static_assert(READER_FOOTER_Y + EPD_TEXT_CHAR_HEIGHT <= EPD_CANVAS_HEIGHT,
+               "the footer row must stay inside the canvas");
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -105,6 +137,121 @@ static size_t utf8_span(const char *p, size_t avail)
     return extra + 1;
 }
 
+/* Decode the sequence utf8_span() measured. *cp receives the code point, or 0
+ * when the bytes are malformed; the return value is the span, always >= 1. */
+static size_t utf8_decode(const char *p, size_t avail, uint32_t *cp)
+{
+    const unsigned char c = (unsigned char)p[0];
+    const size_t span = utf8_span(p, avail);
+
+    if (cp != NULL) *cp = 0;
+    if (span == 1) {
+        if (c < 0x80 && cp != NULL) *cp = c;
+        return 1;
+    }
+
+    uint32_t v = (span == 2) ? (uint32_t)(c & 0x1Fu)
+               : (span == 3) ? (uint32_t)(c & 0x0Fu)
+                             : (uint32_t)(c & 0x07u);
+    for (size_t i = 1; i < span; ++i) {
+        v = (v << 6) | (uint32_t)((unsigned char)p[i] & 0x3Fu);
+    }
+    if (cp != NULL) *cp = v;
+    return span;
+}
+
+/* A chapter heading reads "第2章" or "第2章 序曲": 第, one to eight digits or
+ * hanzi numerals, then 章. Everything else ("弘 子", "Cover", a separator that
+ * survived) is a plain heading and is not used as the footer chapter, so a sub
+ * title in the middle of a chapter does not replace the chapter name. */
+static bool chapter_heading(const char *s, size_t len)
+{
+    uint32_t cp = 0;
+    size_t i;
+
+    if (s == NULL || len == 0) return false;
+
+    i = utf8_decode(s, len, &cp);
+    if (cp != 0x7B2Cu) return false;                 /* 第 */
+
+    for (int run = 0; i < len && run < 8; ++run) {
+        const size_t span = utf8_decode(s + i, len - i, &cp);
+        if (cp == 0x7AE0u) return true;              /* 章 */
+        if (cp >= '0' && cp <= '9') {                /* 1, 2, ... */
+            i += span;
+            continue;
+        }
+        /* gb2312 numerals are CJK: 一, 十, 百. Anything else is not a chapter. */
+        if (cp < 0x4E00u || cp > 0x9FFFu) return false;
+        i += span;
+    }
+    return false;
+}
+
+/* Byte length of the longest prefix of s that ends on a code point boundary:
+ * a multi-byte sequence cut short by len is dropped instead of being drawn as
+ * a zero width leftover. */
+static size_t utf8_boundary(const char *s, size_t len)
+{
+    size_t i = 0;
+
+    while (i < len) {
+        size_t extra = 0;
+        const unsigned char c = (unsigned char)s[i];
+
+        if (c < 0x80) extra = 0;
+        else if ((c & 0xE0) == 0xC0) extra = 1;
+        else if ((c & 0xF0) == 0xE0) extra = 2;
+        else if ((c & 0xF8) == 0xF0) extra = 3;
+        if (i + extra + 1 > len) return i;           /* incomplete tail */
+        i += extra + 1;
+    }
+    return len;
+}
+
+/* ------------------------------------------------------------ wide glyphs */
+
+/* The hanzi table is a prebuilt blob compiled into flash. It is validated once:
+ * when it is missing or malformed every non-ASCII character falls back to
+ * "skip, zero width", so the ASCII part of a book still renders instead of
+ * turning the whole book into empty pages. */
+static bool hanzi_available(void)
+{
+    static int state = -1;                           /* -1 unknown, 0 no, 1 yes */
+
+    if (state < 0) {
+        state = zh_font_validate() ? 1 : 0;
+        if (state == 0) {
+            ESP_LOGE(TAG, "zh_cn_font.bin unusable (%u bytes), CJK text is skipped",
+                     (unsigned)zh_font_blob_size());
+        } else {
+            ESP_LOGI(TAG, "hanzi table ready: %d glyphs, %u bytes in flash",
+                     ZH_FONT_GLYPH_COUNT, (unsigned)zh_font_blob_size());
+        }
+    }
+    return state == 1;
+}
+
+/* Display columns taken by one character, and its byte length in *span.
+ * Printable ASCII is one column (8 px), a character the hanzi table has a glyph
+ * for is two columns (16 px), anything else takes no column at all. Pagination
+ * and rendering both measure through here, so a wrapped line is always drawn
+ * exactly as it was measured. */
+static int char_cols(const char *p, size_t avail, size_t *span)
+{
+    const unsigned char c = (unsigned char)p[0];
+
+    if (c < 0x80) {
+        *span = 1;
+        return (c >= 0x20 && c <= 0x7E) ? 1 : 0;
+    }
+
+    uint32_t cp = 0;
+    *span = utf8_decode(p, avail, &cp);
+    if (cp == 0 || !hanzi_available()) return 0;
+    return (zh_font_index(cp) >= 0) ? READER_HANZI_COLS : 0;
+}
+
 /* ---------------------------------------------------- byte source (the file) */
 
 #define READER_IO_CHUNK 128                          /* keeps every read small */
@@ -163,6 +310,7 @@ static void src_ungetc(reader_src_t *s)
  * READER_COLS columns. */
 typedef struct {
     uint8_t kind;                                    /* READER_PAGE_TITLE / BODY */
+    uint8_t indent;                                  /* blank columns before this line */
     uint32_t off;                                    /* file offset of the first byte */
     uint16_t len;
 } reader_unit_t;
@@ -181,6 +329,7 @@ typedef struct {
     bool eol;                                        /* win[] reaches the line end */
     bool open;                                       /* current line not finished */
     bool skip;                                       /* drop the rest of the line */
+    bool para_start;                                 /* next body line starts a paragraph */
     uint8_t kind;                                    /* READER_PAGE_TITLE / BODY */
 } reader_iter_t;
 
@@ -195,6 +344,7 @@ static void iter_reset(reader_iter_t *it, FILE *f, char *win, size_t cap)
     it->eol = false;
     it->open = false;
     it->skip = false;
+    it->para_start = false;
     it->kind = READER_PAGE_BODY;
 }
 
@@ -243,6 +393,7 @@ static bool line_open(reader_iter_t *it)
         it->len = 0;
         it->pos = 0;
         it->eol = false;
+        it->para_start = false;
         it->kind = READER_PAGE_BODY;
         it->off = src_pos(&it->src);                 /* previous line is fully consumed */
 
@@ -259,6 +410,7 @@ static bool line_open(reader_iter_t *it)
         if (it->pos >= it->len) continue;            /* blank line */
         if (it->eol && reader_separator(it->win + it->pos, it->len - it->pos)) continue;
         if (it->pos == 0) it->kind = READER_PAGE_TITLE;
+        it->para_start = true;                       /* first display line is indented */
         return true;
     }
 }
@@ -267,20 +419,34 @@ static bool line_open(reader_iter_t *it)
  * body line has nothing left to draw. */
 static bool body_emit(reader_iter_t *it, reader_unit_t *u)
 {
+    /* The first display line of a paragraph is indented, so it gets fewer
+     * columns: the indent is drawn inside the same READER_COLS field, the text
+     * next to it keeps the remaining width and nothing is clipped. */
+    const int indent = it->para_start ? READER_PARA_INDENT : 0;
+    const int limit = READER_COLS - indent;
+
     for (;;) {
         const size_t start = it->pos;
         size_t end = start;
         int cols = 0;
+        bool overflow = false;
 
-        while (end < it->len && cols < READER_COLS &&
+        while (end < it->len && cols < limit &&
                (end - start) < READER_SEG_MAX_BYTES) {
-            const unsigned char b = (unsigned char)it->win[end];
-            if (b < 0x80 && b != '\r') ++cols;
-            end += utf8_span(it->win + end, it->len - end);
+            size_t span = 0;
+            const int w = char_cols(it->win + end, it->len - end, &span);
+            /* A hanzi is two columns wide and must never straddle two lines. */
+            if (w > 0 && cols + w > limit) {
+                overflow = true;
+                break;
+            }
+            cols += w;
+            end += span;
         }
 
-        const bool full = (cols >= READER_COLS) ||
+        const bool full = overflow || (cols >= limit) ||
                           ((end - start) >= READER_SEG_MAX_BYTES);
+
         const bool at_end = it->eol && (end >= it->len);
 
         if (!full && !at_end) {
@@ -289,9 +455,11 @@ static bool body_emit(reader_iter_t *it, reader_unit_t *u)
             if (end == start) return false;          /* defensive: no progress */
             /* Window cannot grow any further: cut here rather than loop. */
             u->kind = READER_PAGE_BODY;
+            u->indent = (uint8_t)indent;
             u->off = it->off + (uint32_t)start;
             u->len = (uint16_t)(end - start);
             it->pos = end;
+            it->para_start = false;
             return true;
         }
 
@@ -304,9 +472,11 @@ static bool body_emit(reader_iter_t *it, reader_unit_t *u)
         }
 
         u->kind = READER_PAGE_BODY;
+        u->indent = (uint8_t)indent;
         u->off = it->off + (uint32_t)start;
         u->len = (uint16_t)len;
         it->pos = start + len;
+        it->para_start = false;
         return true;
     }
 }
@@ -381,6 +551,7 @@ static bool iter_next(reader_iter_t *it, reader_unit_t *u)
             }
 
             u->kind = READER_PAGE_TITLE;
+            u->indent = 0;                           /* headings are never indented */
             u->off = it->off + (uint32_t)it->pos;
             u->len = (uint16_t)(end > it->pos ? end - it->pos : 0);
             it->pos = end;
@@ -449,6 +620,7 @@ static int push_page(reader_t *r, reader_page_block_t **tail, uint8_t kind, uint
     page->off = off;
     page->kind = kind;
     page->lines = 0;
+    page->indent_mask = 0;
     return r->page_count++;
 }
 
@@ -503,7 +675,15 @@ static esp_err_t paginate(reader_t *r)
             ++r->body_pages;
             open = page_at(r, open_page);
         }
-        if (open != NULL) ++open->lines;
+        if (open != NULL) {
+            /* Remember which body lines open a paragraph: the page index only
+             * stores offsets and counts, and load_page() has to rebuild exactly
+             * the same wrapped lines. */
+            if (u.indent != 0 && open->lines < READER_LINES_PER_PAGE) {
+                open->indent_mask |= (uint8_t)(1u << open->lines);
+            }
+            ++open->lines;
+        }
     }
 
     fclose(f);
@@ -555,6 +735,10 @@ static esp_err_t load_page(reader_t *r, int page)
          * wrapped tail must never be mistaken for a heading. */
         it.kind = READER_PAGE_BODY;
         it.open = true;
+        /* The page offset is the first byte that is drawn, so re-wrapping has to
+         * start from the same state: a page that opens on a paragraph's first
+         * line must reproduce the narrower indented first line. */
+        it.para_start = (p->indent_mask & 1u) != 0;
     }
 
     const int want = body ? p->lines : 1;
@@ -578,6 +762,7 @@ static esp_err_t load_page(reader_t *r, int page)
         if (body) {
             r->line_off[got] = (uint16_t)used;
             r->line_len[got] = (uint16_t)copy;
+            r->line_indent[got] = (uint8_t)(u.indent != 0 ? READER_PARA_INDENT : 0);
         } else {
             r->title_len = (uint16_t)copy;
         }
@@ -763,21 +948,17 @@ static int canvas_cols(uint8_t scale)
     return EPD_CANVAS_WIDTH / (EPD_TEXT_CHAR_WIDTH * (int)scale);
 }
 
-/* Number of visible columns in s, capped at max_cols. Only 0x20..0x7E counts;
- * a non-ASCII UTF-8 sequence is skipped as a whole and takes no column. */
+/* Number of visible columns in s, capped at max_cols. One column is 8 px: an
+ * ASCII character is one, a hanzi from the flash table is two. */
 static int count_cols(const char *s, size_t len, int max_cols)
 {
     size_t i = 0;
     int cols = 0;
 
     while (i < len && cols < max_cols) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c <= 0x7E) ++cols;
-            i += 1;
-        } else {
-            i += utf8_span(s + i, len - i);
-        }
+        size_t span = 0;
+        cols += char_cols(s + i, len - i, &span);
+        i += span;
     }
     return cols;
 }
@@ -789,19 +970,43 @@ static size_t skip_cols(const char *s, size_t len, int max_cols)
     int cols = 0;
 
     while (i < len && cols < max_cols) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c <= 0x7E) ++cols;
-            i += 1;
-        } else {
-            i += utf8_span(s + i, len - i);
-        }
+        size_t span = 0;
+        cols += char_cols(s + i, len - i, &span);
+        i += span;
     }
     return i;
 }
 
-/* Draw at most max_cols columns of s starting at canvas (x, y). One
- * epd_draw_char() per accepted byte, so the input needs no NUL terminator. */
+/* Display columns of the whole string, no line cap: used to decide whether the
+ * footer chapter still fits next to the page number. */
+static int full_cols(const char *s, size_t len)
+{
+    size_t i = 0;
+    int cols = 0;
+
+    while (i < len) {
+        size_t span = 0;
+        cols += char_cols(s + i, len - i, &span);
+        i += span;
+    }
+    return cols;
+}
+
+/* Draw one 16x16 glyph from the flash blob, magnified by scale. */
+static esp_err_t draw_hanzi(int x, int y, int idx, uint8_t scale)
+{
+    const uint8_t *glyph = zh_font_blob() + ZH_FONT_BLOB_BITMAP_OFF
+                         + (size_t)idx * ZH_FONT_BYTES_PER_GLYPH;
+
+    return epd_canvas_blit_1bpp(x, y + READER_HANZI_DY * (int)scale,
+                                ZH_FONT_WIDTH, ZH_FONT_HEIGHT,
+                                glyph, ZH_FONT_STRIDE, scale, true);
+}
+
+/* Draw at most max_cols columns of s starting at canvas (x, y). ASCII goes
+ * through epd_draw_char(), hanzi through the blob blitter; neither needs the
+ * input to be NUL terminated. A character without a glyph is skipped and takes
+ * no column, exactly like char_cols() measures it. */
 static esp_err_t draw_run(int x, int y, const char *s, size_t len,
                           int max_cols, uint8_t scale)
 {
@@ -810,18 +1015,28 @@ static esp_err_t draw_run(int x, int y, const char *s, size_t len,
     esp_err_t err = ESP_OK;
 
     while (i < len && cols < max_cols) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c <= 0x7E) {
-                err = epd_draw_char(x + cols * EPD_TEXT_CHAR_WIDTH * (int)scale,
-                                    y, (char)c, scale, true);
-                if (err != ESP_OK) return err;
-                ++cols;
-            }
-            i += 1;
-        } else {
-            i += utf8_span(s + i, len - i);
+        size_t span = 0;
+        const unsigned char c = (unsigned char)s[i];
+        const int w = char_cols(s + i, len - i, &span);
+        if (w == 0) {                                /* no glyph: zero width */
+            i += span;
+            continue;
         }
+        if (cols + w > max_cols) break;               /* would split a hanzi */
+
+        const int px = x + cols * EPD_TEXT_CHAR_WIDTH * (int)scale;
+        if (c < 0x80) {
+            err = epd_draw_char(px, y, (char)c, scale, true);
+        } else {
+            uint32_t cp = 0;
+            (void)utf8_decode(s + i, len - i, &cp);
+            const int idx = (int)zh_font_index(cp);
+            if (idx >= 0) err = draw_hanzi(px, y, idx, scale);
+        }
+        if (err != ESP_OK) return err;
+
+        cols += w;
+        i += span;
     }
     return err;
 }
@@ -837,10 +1052,96 @@ static esp_err_t draw_run_centered(int y, const char *s, size_t len, uint8_t sca
     return draw_run(x, y, s, len, max_cols, scale);
 }
 
+/* Copy the heading of the nearest chapter page before `page` into buf (NOT NUL
+ * terminated, at most cap bytes). Returns the byte count, 0 when the book has
+ * no chapter heading before this page.
+ *
+ * The heading is re-read from the card, so this must run BEFORE the text of the
+ * page to draw: load_page() caches exactly one page. */
+static size_t chapter_before(reader_t *r, int page, char *buf, size_t cap)
+{
+    int stop = page - READER_CHAPTER_LOOKBACK;
+    if (stop < 0) stop = 0;
+
+    for (int p = page - 1; p >= stop; --p) {
+        const reader_page_t *pg = page_ref(r, p);
+        if (pg == NULL || pg->kind != READER_PAGE_TITLE) continue;
+        if (load_page(r, p) != ESP_OK) continue;
+        if (!chapter_heading(r->text, r->title_len)) continue;
+
+        size_t n = r->title_len;
+        if (n > cap) n = utf8_boundary(r->text, cap);
+        memcpy(buf, r->text, n);
+        return n;
+    }
+    return 0;
+}
+
+/* Footer row: "page/total" bottom-left, the chapter heading right aligned on the
+ * same row. When the heading would reach the page number it is clipped and ends
+ * in an ellipsis, so the two can never overlap. */
+static esp_err_t draw_footer(reader_t *r, int page, const char *chapter, size_t chapter_len)
+{
+    char num[24];
+    const int num_len = snprintf(num, sizeof(num), "%d/%d", page + 1, r->page_count);
+
+    esp_err_t err = epd_draw_string(0, READER_FOOTER_Y, num, 1, true);
+    if (err != ESP_OK || chapter_len == 0) return err;
+
+    const int total_cols = canvas_cols(1);           /* 26 at 8 x 17 */
+    const int room = total_cols - num_len - READER_FOOTER_GAP;
+    if (room < 2) return ESP_OK;                     /* no room left: page number wins */
+
+    int cols = full_cols(chapter, chapter_len);
+    size_t shown = chapter_len;
+
+    if (cols > room) {
+        /* Reserved tail: '…' is one hanzi (2 columns), "..." is 3 columns and is
+         * only used when the font has no glyph for the single character. */
+        size_t span = 0;
+        const char *dot = READER_ELLIPSIS;
+        int dot_cols = char_cols(dot, 3, &span);
+        if (dot_cols == 0) {
+            dot = "...";
+            dot_cols = 3;
+        }
+
+        const int text_cols = room - dot_cols;
+        if (text_cols < 1) return ESP_OK;            /* only room for the dots */
+
+        shown = utf8_boundary(chapter, skip_cols(chapter, chapter_len, text_cols));
+        cols = full_cols(chapter, shown);
+        while (cols + dot_cols > room && shown > 0) {
+            shown = utf8_boundary(chapter, shown - 1);
+            cols = full_cols(chapter, shown);
+        }
+
+        if (cols > 0) {
+            err = draw_run(EPD_CANVAS_WIDTH - (cols + dot_cols) * EPD_TEXT_CHAR_WIDTH,
+                           READER_FOOTER_Y, chapter, shown, cols, 1);
+            if (err != ESP_OK) return err;
+        }
+        return draw_run(EPD_CANVAS_WIDTH - dot_cols * EPD_TEXT_CHAR_WIDTH,
+                        READER_FOOTER_Y, dot, 3, dot_cols, 1);
+    }
+
+    return draw_run(EPD_CANVAS_WIDTH - cols * EPD_TEXT_CHAR_WIDTH, READER_FOOTER_Y,
+                    chapter, shown, cols, 1);
+}
+
 esp_err_t reader_render_page(reader_t *r, int page)
 {
     const reader_page_t *p = page_ref(r, page);
     if (p == NULL) return ESP_ERR_INVALID_ARG;
+
+    /* The footer chapter is resolved before the page text: looking a chapter page
+     * up evicts the one page the text cache holds. A title page already shows its
+     * heading in large type, so only a body page asks for a chapter. */
+    char chapter[READER_CHAPTER_BYTES];
+    size_t chapter_len = 0;
+    if (p->kind == READER_PAGE_BODY) {
+        chapter_len = chapter_before(r, page, chapter, sizeof(chapter));
+    }
 
     /* Pull the text first: a card that stopped answering must not leave a
      * half drawn page on the canvas. */
@@ -850,11 +1151,9 @@ esp_err_t reader_render_page(reader_t *r, int page)
     err = epd_canvas_clear(false);                       /* white background */
     if (err != ESP_OK) return err;
 
-    /* Header "current/total" at y = 0, scale 1. The canvas is 212 px wide, so
-     * a snapshot of the page numbers always fits one line. */
-    char header[24];
-    snprintf(header, sizeof(header), "%d/%d", page + 1, r->page_count);
-    err = epd_draw_string(0, 0, header, 1, true);
+    /* Footer first: the page number and the chapter share the bottom row, so a
+     * snapshot of the numbers always fits one line on the 212 px canvas. */
+    err = draw_footer(r, page, chapter, chapter_len);
     if (err != ESP_OK) return err;
 
     if (p->kind == READER_PAGE_TITLE) {
@@ -881,7 +1180,11 @@ esp_err_t reader_render_page(reader_t *r, int page)
         return err;
     }
 
-    /* Body page: line i at y = 17 * (i + 1), at most 5 lines, 26 columns. */
+    /* Body page: line i at y = 17 * i, at most READER_LINES_PER_PAGE lines,
+     * 26 columns; the row under the last line is the footer.
+     * Line i is shifted right when it opens a paragraph (line_indent[] from the
+     * page index) and takes that many fewer columns, so the text stays inside
+     * the 26 column field. */
     int lines = p->lines;
     if (lines > READER_LINES_PER_PAGE) lines = READER_LINES_PER_PAGE;
 
@@ -890,8 +1193,11 @@ esp_err_t reader_render_page(reader_t *r, int page)
         const size_t len = r->line_len[i];
         if (len == 0) continue;
 
-        err = draw_run(0, EPD_TEXT_CHAR_HEIGHT * (i + 1),
-                       r->text + r->line_off[i], len, body_cols, 1);
+        int pad = (int)r->line_indent[i];
+        if (pad >= body_cols) pad = 0;
+
+        err = draw_run(pad * EPD_TEXT_CHAR_WIDTH, EPD_TEXT_CHAR_HEIGHT * i,
+                       r->text + r->line_off[i], len, body_cols - pad, 1);
         if (err != ESP_OK) return err;
     }
     return err;
@@ -919,4 +1225,5 @@ void reader_close(reader_t *r)
     r->title_len = 0;
     memset(r->line_off, 0, sizeof(r->line_off));
     memset(r->line_len, 0, sizeof(r->line_len));
+    memset(r->line_indent, 0, sizeof(r->line_indent));
 }
