@@ -5,10 +5,13 @@ idf_component_register(
         "storage.c"
         "sd_card_test.c"
         "reader.c"
+        "input.c"
+        "input_hall.c"
     INCLUDE_DIRS
         "."
     REQUIRES
         freertos
+        esp_timer
         esp_driver_gpio
         esp_driver_spi
         esp_driver_sdspi
