@@ -1,0 +1,15 @@
+# 输入系统参数（权威值）
+#
+# 与 pin.toml 的分工：pin.toml 管"接在哪根脚"，本文件管"怎么判事件"。
+# 引脚仍只写整数，具体电气归属见 pin.toml 的 [HallSensor]。
+#
+# 根表 = 事件识别阈值，所有输入源共用。
+
+debounce_ms = 40
+long_press_ms = 800
+double_click_ms = 350
+
+[InputHall]
+gpio = 15
+active_level = 0        # 磁场靠近时输出低（A3144 类开漏）
+pull = "up"             # 开漏输出需上拉；推挽可设 "none"

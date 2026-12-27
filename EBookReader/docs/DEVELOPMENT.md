@@ -63,7 +63,7 @@ chore: 忽略 build_local/
 
 ## 五、调试手段
 
-- 日志级别：`idf.py -p <PORT> monitor` 下用 `idf.py monitor` 的过滤功能按 TAG（`EPD_TEST`、`SD_TEST`）看；或运行期 `esp_log_level_set("SD_TEST", ESP_LOG_DEBUG)`。
+- 日志级别：`idf.py -p <PORT> monitor` 下按 TAG 过滤，运行期也可 `esp_log_level_set("storage", ESP_LOG_DEBUG)`。各模块 TAG：`EBOOK`（应用主流程）、`IL0376F`（面板驱动）、`storage`（常驻存储）、`reader`（分页渲染）、`SD_TEST`（台架自检，生产路径不出现）。
 - 构建日志文件 `build/log/idf_py_stdout_output_*` 属于临时产物，不要提交。
 - 串口原始 dump 归档在 `docs/2026-12-19-*.txt`，仅作历史证据，勿再堆积新 dump（新问题的根因结论追加到 [archive/BRINGUP_NOTES.md](archive/BRINGUP_NOTES.md)）。
 ## 六、硬件回归清单
@@ -77,8 +77,21 @@ chore: 忽略 build_local/
 | 3 | SCK/CS 是否落在输出可用 GPIO（不是 GPIO34–39、不是 GPIO12） |
 | 4 | 日志判读：`bus_ok=0` 先查线序与焊接；`bus_ok=1` 但 `card_ready=0` 先查供电 |
 | 5 | 面板侧：3.3V 供电、DC/RST/CS 未混淆、全刷约 9 s 属正常 |
+| 6 | 阅读链路：开机后应依次出现 `SD mounted at /sdcard` → `book <path>: N pages` → `page i/N shown (title|body)` |
+| 7 | 中文页：正文汉字正常显示；个别字空白说明该码位不在 `zh_cn_font` 表内（被跳过且不占列），不是面板故障 |
 
 期望的通过日志：
+
+生产路径（`app_main`）的期望日志：
+
+```
+SD mounted at /sdcard: XXXXXXXX 7620 MiB
+book /sdcard/ebook/BallLightning.txt: 431 pages
+page 1/431 shown (title)
+page 2/431 shown (body)
+```
+
+台架自检（手动调用 `sd_card_selftest()`）的期望日志：
 
 ```
 SD summary: bus_ok=1 card_ready=1 mounted=1 write_read=1 err=ESP_OK
@@ -86,7 +99,8 @@ SD summary: bus_ok=1 card_ready=1 mounted=1 write_read=1 err=ESP_OK
 
 ## 七、分支与提交约定
 
-- 统一在 `master` 上开发，用短生命周期的特性分支（`feat/reader-ui`、`feat/fatfs-storage`、`feat/book-parser`），合并后即删。
-- 远端历史分支（`origin/sd-test`、`origin/epaper-check`）已并入 master，可删除以免被误 fetch；分支来龙去脉见 [archive/BRANCHES.md](archive/BRANCHES.md)。
+- 主干是 `master`，当前全部开发都在 `master` 上推进；特性分支只作短生命周期用（`feat/reader-ui`、`feat/input`），合并后即删。
+- 历史分支 `sd-test`、`epaper-check`、`epaper-il0376f-test`、`integrate_all`、`reset_and_check` 均已并入 `master`，只作追溯保留，不要在其上继续开发；来龙去脉见 [archive/BRANCHES.md](archive/BRANCHES.md)。
 - 提交信息：`feat|fix|docs|test|chore(scope): 描述`，避免 `？`、`10` 这类无信息量的信息。
-- 下一步业务切入点：把 `sd_card_selftest()` 里的"挂载 + 目录列举"改造成常驻存储层（保留 `sdmmc_card_t*` 不卸载），再接"文件 → 文本流 → 分页 → 画布渲染"的阅读链路。
+- 当前进度：常驻存储层（`storage`）与「文件 → 分页 → 画布渲染」链路（`reader`）已落地，中文以 16×16 点阵 blob 内嵌。
+- 下一步：输入系统（`input` / `input_hall`）落地——结构已定、代码未写，设计见 [ARCHITECTURE.md](ARCHITECTURE.md#输入系统)，API 草案与 `main.c` 改造点见 [MODULES.md](MODULES.md#6-输入系统-input--input_hall草案未实现)。

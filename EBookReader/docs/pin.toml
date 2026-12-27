@@ -5,11 +5,15 @@ MOSI = "GPIO23"
 MISO = "GPIO19"
 
 [PassiveBuzzer]
-"I/O" = "GPIO13"
+"I/O" = "GPIO27"
 # 蜂鸣器暂不连接
+# GPIO27 空闲可用：非启动配置脚（0/2/12/15）、非 flash 脚（6-11）、非仅输入脚（34-39）
+# 原先的 GPIO13 已让位给墨水屏 SDA，勿改回
 
 [HallSensor]
 D0 = "GPIO15"
+# GPIO15 = MTDO，属启动配置脚：作输入且外部上拉时启动日志会被静音（不影响启动成功）；
+# 若出现烧录/下载模式异常，优先怀疑此脚被外部拉低，而不是怀疑 SPI。
 
 [EInkDriverBoard]
 SCK = "GPIO14"
